@@ -14,9 +14,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-
 #define LINE_MAX_BYTES 4096
 #define OUT_CAPACITY 16384
+
 
 
 struct line_reader {
@@ -31,6 +31,7 @@ struct out_queue {
 
 
 typedef int (*line_callback)(const char *line, void *context);
+
 
 
 struct client_state {
@@ -49,8 +50,22 @@ static int submit_input(char *line, struct client_state *state);
 static int submit_ping(struct client_state *state);
 static int submit_echo(const char *text, struct client_state *state);
 static int request_disconnect(struct client_state *state);
+static void normalize_command(char *line);
 int main(int argc, char **argv);
 
+/* 6. Cài đặt các hàm xử lý. */
+/* Chuyển tên lệnh sau dấu / sang chữ hoa, giữ nguyên các tham số. */
+static void normalize_command(char *line)
+{
+    if (line[0] != '/')
+        return;
+    memmove(line, line + 1, strlen(line));
+    for (char *p = line; *p && *p != ' '; ++p)
+        if (*p >= 'a' && *p <= 'z')
+            *p = (char)(*p - 'a' + 'A');
+}
+
+/* Ghép từng byte nhận được thành dòng hoàn chỉnh; giữ lại phần chưa đủ CRLF. */
 int line_feed(struct line_reader *reader, const char *data, size_t length,
               line_callback callback, void *context)
 {
@@ -78,6 +93,7 @@ int line_feed(struct line_reader *reader, const char *data, size_t length,
     return 0;
 }
 
+/* Kiểm tra giới hạn, nối CRLF rồi thêm thông điệp vào hàng đợi gửi. */
 int queue_line(struct out_queue *queue, const char *line)
 {
     size_t length = strlen(line);
@@ -90,6 +106,7 @@ int queue_line(struct out_queue *queue, const char *line)
     return 0;
 }
 
+/* Chuyển chuỗi thành cổng 1–65535, từ chối ký tự lạ và giá trị tràn. */
 int parse_port(const char *text, unsigned short *port)
 {
     if (*text == '\0')
@@ -165,7 +182,6 @@ static int submit_echo(const char *text, struct client_state *state)
     return queue_line(&state->output, frame);
 }
 
-
 /* Chỉ dừng đọc bàn phím khi QUIT đã được xếp thành công; vẫn chờ phản hồi server. */
 static int request_disconnect(struct client_state *state)
 {
@@ -183,6 +199,7 @@ static int submit_input(char *line, struct client_state *state)
         return submit_ping(state);
     if (strcmp(line, "/echo") == 0 || strncmp(line, "/echo ", 6) == 0)
         return submit_echo(line[5] == ' ' ? line + 6 : "", state);
+    normalize_command(line);
     if (*line == '\0')
         return 0;
     if (queue_line(&state->output, line) < 0) {
@@ -192,8 +209,7 @@ static int submit_input(char *line, struct client_state *state)
     return 0;
 }
 
-
-
+/* 7. Điểm bắt đầu chương trình. */
 int main(int argc, char **argv)
 {
     unsigned short port;
@@ -213,6 +229,7 @@ int main(int argc, char **argv)
         perror("socket");
         return EXIT_FAILURE;
     }
+    /* Ở phiên bản này, lần kết nối ban đầu dùng chế độ chặn; tuần 5 bổ sung giới hạn chờ. */
     if (fd >= FD_SETSIZE || connect(fd, (struct sockaddr *)&server, sizeof(server)) < 0 ||
         set_nonblocking(fd) < 0) {
         perror("connect/setup");
@@ -262,6 +279,7 @@ int main(int argc, char **argv)
                 break;
             }
         }
+        /* Dùng read() để tránh bộ đệm riêng của fgets() giữ dữ liệu mà select() không nhìn thấy. */
         if (!state.input_done && FD_ISSET(STDIN_FILENO, &reads)) {
             char buffer[1024];
             ssize_t count = read(STDIN_FILENO, buffer, sizeof(buffer));
