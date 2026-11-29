@@ -18,7 +18,6 @@
 #define OUT_CAPACITY 16384
 
 
-
 struct line_reader {
     char data[LINE_MAX_BYTES + 2];
     size_t used;
@@ -28,7 +27,6 @@ struct out_queue {
     char data[OUT_CAPACITY];
     size_t used;
 };
-
 
 typedef int (*line_callback)(const char *line, void *context);
 
@@ -51,9 +49,20 @@ static int submit_echo(const char *text, struct client_state *state);
 static int request_disconnect(struct client_state *state);
 static void normalize_command(char *line);
 static void show_help(void);
+static int valid_private_input(const char *line);
 int main(int argc, char **argv);
 
+static int valid_private_input(const char *line)
+{
+    if (strcmp(line, "PMSG") == 0)
+        return 0;
+    if (strncmp(line, "PMSG ", 5) != 0)
+        return 1;
+    const char *body = strchr(line + 5, ' ');
+    return body && body > line + 5 && body[1] && strlen(body + 1) <= 1000;
+}
 
+/* Hiển thị hướng dẫn cục bộ, không gửi lệnh HELP lên server. */
 static void show_help(void)
 {
     puts("/join NAME       Dat nickname: 3..24 ky tu a-z, 0-9 hoac _");
@@ -216,6 +225,10 @@ static int submit_input(char *line, struct client_state *state)
     if (strcmp(line, "/echo") == 0 || strncmp(line, "/echo ", 6) == 0)
         return submit_echo(line[5] == ' ' ? line + 6 : "", state);
     normalize_command(line);
+    if (!valid_private_input(line)) {
+        fprintf(stderr, "PMSG can NAME va noi dung 1..1000 byte\n");
+        return 0;
+    }
     if (*line == '\0')
         return 0;
     if (queue_line(&state->output, line) < 0) {
@@ -224,6 +237,7 @@ static int submit_input(char *line, struct client_state *state)
     }
     return 0;
 }
+
 
 int main(int argc, char **argv)
 {
@@ -293,7 +307,6 @@ int main(int argc, char **argv)
                 break;
             }
         }
-        /* Dùng read() để tránh bộ đệm riêng của fgets() giữ dữ liệu mà select() không nhìn thấy. */
         if (!state.input_done && FD_ISSET(STDIN_FILENO, &reads)) {
             char buffer[1024];
             ssize_t count = read(STDIN_FILENO, buffer, sizeof(buffer));
