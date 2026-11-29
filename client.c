@@ -14,6 +14,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+
 #define LINE_MAX_BYTES 4096
 #define OUT_CAPACITY 16384
 
@@ -28,14 +29,15 @@ struct out_queue {
     size_t used;
 };
 
-typedef int (*line_callback)(const char *line, void *context);
 
+typedef int (*line_callback)(const char *line, void *context);
 
 struct client_state {
     struct out_queue output;
     int input_done;
 };
 
+/* 4. Khai báo hàm để các phần bên dưới có thể gọi lẫn nhau. */
 int line_feed(struct line_reader *reader, const char *data, size_t length, line_callback callback,
     void *context);
 int queue_line(struct out_queue *queue, const char *line);
@@ -50,7 +52,20 @@ static int request_disconnect(struct client_state *state);
 static void normalize_command(char *line);
 static void show_help(void);
 static int valid_private_input(const char *line);
+static void display_event(const char *line);
 int main(int argc, char **argv);
+
+/* 6. Cài đặt các hàm xử lý. */
+/* Phân biệt tin nhắn riêng, người rời kết nối và các sự kiện khác. */
+static void display_event(const char *line)
+{
+    if (strncmp(line, "EVENT PMSG ", 11) == 0)
+        printf("[Tin nhan rieng] %s\n", line + 11);
+    else if (strncmp(line, "EVENT LEFT ", 11) == 0)
+        printf("[Roi ket noi] %s\n", line + 11);
+    else
+        printf("[Thong bao] %s\n", line + 6);
+}
 
 static int valid_private_input(const char *line)
 {
@@ -175,7 +190,10 @@ int flush_queue(int fd, struct out_queue *queue)
 static int print_line(const char *line, void *context)
 {
     (void)context;
-    puts(line);
+    if (strncmp(line, "EVENT ", 6) == 0)
+        display_event(line);
+    else
+        puts(line);
     fflush(stdout);
     return 0;
 }
@@ -237,7 +255,6 @@ static int submit_input(char *line, struct client_state *state)
     }
     return 0;
 }
-
 
 int main(int argc, char **argv)
 {
@@ -307,6 +324,7 @@ int main(int argc, char **argv)
                 break;
             }
         }
+        /* Dùng read() để tránh bộ đệm riêng của fgets() giữ dữ liệu mà select() không nhìn thấy. */
         if (!state.input_done && FD_ISSET(STDIN_FILENO, &reads)) {
             char buffer[1024];
             ssize_t count = read(STDIN_FILENO, buffer, sizeof(buffer));
