@@ -32,12 +32,12 @@ struct out_queue {
 
 typedef int (*line_callback)(const char *line, void *context);
 
+
 struct client_state {
     struct out_queue output;
     int input_done;
 };
 
-/* 4. Khai báo hàm để các phần bên dưới có thể gọi lẫn nhau. */
 int line_feed(struct line_reader *reader, const char *data, size_t length, line_callback callback,
     void *context);
 int queue_line(struct out_queue *queue, const char *line);
@@ -53,9 +53,20 @@ static void normalize_command(char *line);
 static void show_help(void);
 static int valid_private_input(const char *line);
 static void display_event(const char *line);
+static int refresh_users_after_join(const char *line, struct client_state *state);
 int main(int argc, char **argv);
 
-/* 6. Cài đặt các hàm xử lý. */
+static int refresh_users_after_join(const char *line, struct client_state *state)
+{
+    if (strcmp(line, "100 JOINED") != 0 || state->input_done)
+        return 0;
+    if (queue_line(&state->output, "WHO") < 0) {
+        fprintf(stderr, "Khong du cho de lay danh sach online\n");
+        return -1;
+    }
+    return 0;
+}
+
 /* Phân biệt tin nhắn riêng, người rời kết nối và các sự kiện khác. */
 static void display_event(const char *line)
 {
@@ -189,7 +200,9 @@ int flush_queue(int fd, struct out_queue *queue)
 /* Xử lý một dòng hoàn chỉnh từ server và in ngay ra terminal. */
 static int print_line(const char *line, void *context)
 {
-    (void)context;
+    struct client_state *state = context;
+    if (refresh_users_after_join(line, state) < 0)
+        return -1;
     if (strncmp(line, "EVENT ", 6) == 0)
         display_event(line);
     else
@@ -308,7 +321,7 @@ int main(int argc, char **argv)
             char buffer[2048];
             ssize_t count = recv(fd, buffer, sizeof(buffer), 0);
             if (count > 0) {
-                if (line_feed(&incoming, buffer, (size_t)count, print_line, NULL) < 0) {
+                if (line_feed(&incoming, buffer, (size_t)count, print_line, &state) < 0) {
                     fprintf(stderr, "Invalid server frame\n");
                     status = EXIT_FAILURE;
                     break;
