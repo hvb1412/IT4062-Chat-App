@@ -33,7 +33,6 @@ struct out_queue {
 typedef int (*line_callback)(const char *line, void *context);
 
 
-
 struct client_state {
     struct out_queue output;
     int input_done;
@@ -51,9 +50,21 @@ static int submit_ping(struct client_state *state);
 static int submit_echo(const char *text, struct client_state *state);
 static int request_disconnect(struct client_state *state);
 static void normalize_command(char *line);
+static void show_help(void);
 int main(int argc, char **argv);
 
-/* 6. Cài đặt các hàm xử lý. */
+
+static void show_help(void)
+{
+    puts("/join NAME       Dat nickname: 3..24 ky tu a-z, 0-9 hoac _");
+    puts("/who             Xem danh sach nguoi dung online");
+    puts("/pmsg NAME TEXT  Gui rieng, noi dung 1..1000 byte");
+    puts("/ping            Kiem tra ket noi");
+    puts("/echo TEXT       Yeu cau server phan hoi noi dung");
+    puts("/quit            Gui het du lieu va thoat");
+    puts("/help            Hien thi huong dan nay");
+}
+
 /* Chuyển tên lệnh sau dấu / sang chữ hoa, giữ nguyên các tham số. */
 static void normalize_command(char *line)
 {
@@ -161,6 +172,7 @@ static int print_line(const char *line, void *context)
 }
 
 /* Xử lý lệnh cục bộ hoặc đổi lệnh nhập thành thông điệp gửi server. */
+/* Lệnh kiểm tra kết nối chỉ xếp một frame; select sẽ gửi khi socket ghi được. */
 static int submit_ping(struct client_state *state)
 {
     if (queue_line(&state->output, "PING") < 0) {
@@ -193,6 +205,10 @@ static int request_disconnect(struct client_state *state)
 
 static int submit_input(char *line, struct client_state *state)
 {
+    if (strcmp(line, "/help") == 0) {
+        show_help();
+        return 0;
+    }
     if (strcmp(line, "/quit") == 0 || strcmp(line, "QUIT") == 0)
         return request_disconnect(state);
     else if (strcmp(line, "/ping") == 0)
@@ -209,7 +225,6 @@ static int submit_input(char *line, struct client_state *state)
     return 0;
 }
 
-/* 7. Điểm bắt đầu chương trình. */
 int main(int argc, char **argv)
 {
     unsigned short port;
@@ -229,7 +244,6 @@ int main(int argc, char **argv)
         perror("socket");
         return EXIT_FAILURE;
     }
-    /* Ở phiên bản này, lần kết nối ban đầu dùng chế độ chặn; tuần 5 bổ sung giới hạn chờ. */
     if (fd >= FD_SETSIZE || connect(fd, (struct sockaddr *)&server, sizeof(server)) < 0 ||
         set_nonblocking(fd) < 0) {
         perror("connect/setup");
