@@ -14,9 +14,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-
 #define LINE_MAX_BYTES 4096
 #define OUT_CAPACITY 16384
+
 
 
 struct line_reader {
@@ -38,6 +38,7 @@ struct client_state {
     int input_done;
 };
 
+
 int line_feed(struct line_reader *reader, const char *data, size_t length, line_callback callback,
     void *context);
 int queue_line(struct out_queue *queue, const char *line);
@@ -54,8 +55,33 @@ static void show_help(void);
 static int valid_private_input(const char *line);
 static void display_event(const char *line);
 static int refresh_users_after_join(const char *line, struct client_state *state);
+static void show_account_help(void);
+static void display_account_event(const char *line);
 int main(int argc, char **argv);
 
+/* Hiển thị lời mời, tin nhắn tài khoản; các sự kiện cũ vẫn dùng display_event(). */
+static void display_account_event(const char *line)
+{
+    if (strncmp(line, "EVENT FRIEND_REQUEST ", 21) == 0)
+        printf("[Loi moi ket ban] %s\n", line + 21);
+    else if (strncmp(line, "EVENT DM ", 9) == 0)
+        printf("[Tin nhan tai khoan] %s\n", line + 9);
+    else if (strncmp(line, "EVENT CHAT_ENDED ", 17) == 0)
+        printf("[Ket thuc chat] %s\n", line + 17);
+    else
+        display_event(line);
+}
+
+ static void show_account_help(void)
+{
+    puts("Tai khoan: /register NAME PASS, /login NAME PASS, /logout, /passwd OLD NEW");
+    puts("Ten: 3..24 ky tu a-z, 0-9, _; mat khau: 8..128 byte, khong co dau cach");
+    puts("Ket ban: /add NAME, /requests, /accept NAME, /reject NAME, /unfriend NAME");
+    puts("Danh sach: /friends; chat tai khoan: /msg NAME TEXT, /endchat NAME");
+    puts("/join va /pmsg van dung cho che do nickname tam tuan 3.");
+}
+
+/* Sau JOIN thành công, yêu cầu WHO nếu người dùng chưa yêu cầu thoát. */
 static int refresh_users_after_join(const char *line, struct client_state *state)
 {
     if (strcmp(line, "100 JOINED") != 0 || state->input_done)
@@ -97,6 +123,7 @@ static void show_help(void)
     puts("/ping            Kiem tra ket noi");
     puts("/echo TEXT       Yeu cau server phan hoi noi dung");
     puts("/quit            Gui het du lieu va thoat");
+    show_account_help();
     puts("/help            Hien thi huong dan nay");
 }
 
@@ -204,7 +231,7 @@ static int print_line(const char *line, void *context)
     if (refresh_users_after_join(line, state) < 0)
         return -1;
     if (strncmp(line, "EVENT ", 6) == 0)
-        display_event(line);
+        display_account_event(line);
     else
         puts(line);
     fflush(stdout);
