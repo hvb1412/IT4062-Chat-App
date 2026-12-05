@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+/* 1. Thư viện chuẩn C và thư viện hệ thống POSIX. */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -14,9 +15,9 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+/* 2. Hằng số và giới hạn của chương trình. */
 #define LINE_MAX_BYTES 4096
 #define OUT_CAPACITY 16384
-
 
 
 struct line_reader {
@@ -38,7 +39,6 @@ struct client_state {
     int input_done;
 };
 
-
 int line_feed(struct line_reader *reader, const char *data, size_t length, line_callback callback,
     void *context);
 int queue_line(struct out_queue *queue, const char *line);
@@ -57,7 +57,45 @@ static void display_event(const char *line);
 static int refresh_users_after_join(const char *line, struct client_state *state);
 static void show_account_help(void);
 static void display_account_event(const char *line);
+static int valid_account_name(const char *name);
+static int validate_account_input(const char *line);
 int main(int argc, char **argv);
+
+/* Kiểm tra REGISTER/LOGIN/PASSWD/LOGOUT trước khi xếp frame, cho phép nhập lại khi sai. */
+static int validate_account_input(const char *line)
+{
+    char copy[LINE_MAX_BYTES + 1];
+    strcpy(copy, line);
+    char *save;
+    char *command = strtok_r(copy, " ", &save);
+    if (!command)
+        return 1;
+    int password_change = strcmp(command, "PASSWD") == 0;
+    if (strcmp(command, "REGISTER") && strcmp(command, "LOGIN") && !password_change) {
+        if (!strcmp(command, "LOGOUT"))
+            return strtok_r(NULL, " ", &save) == NULL;
+        return 1;
+    }
+    char *first = strtok_r(NULL, " ", &save);
+    char *second = strtok_r(NULL, " ", &save);
+    if (!first || !second || strtok_r(NULL, " ", &save))
+        return 0;
+    if (strlen(second) < 8 || strlen(second) > 128)
+        return 0;
+    return password_change ? strlen(first) >= 8 && strlen(first) <= 128 : valid_account_name(first);
+}
+
+/* Kiểm tra tên tài khoản đúng giới hạn và tập ký tự của server. */
+static int valid_account_name(const char *name)
+{
+    size_t length = strlen(name);
+    if (length < 3 || length > 24)
+        return 0;
+    for (const char *p = name; *p; ++p)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_'))
+            return 0;
+    return 1;
+}
 
 /* Hiển thị lời mời, tin nhắn tài khoản; các sự kiện cũ vẫn dùng display_event(). */
 static void display_account_event(const char *line)
@@ -72,7 +110,7 @@ static void display_account_event(const char *line)
         display_event(line);
 }
 
- static void show_account_help(void)
+static void show_account_help(void)
 {
     puts("Tai khoan: /register NAME PASS, /login NAME PASS, /logout, /passwd OLD NEW");
     puts("Ten: 3..24 ky tu a-z, 0-9, _; mat khau: 8..128 byte, khong co dau cach");
@@ -114,7 +152,6 @@ static int valid_private_input(const char *line)
     return body && body > line + 5 && body[1] && strlen(body + 1) <= 1000;
 }
 
-/* Hiển thị hướng dẫn cục bộ, không gửi lệnh HELP lên server. */
 static void show_help(void)
 {
     puts("/join NAME       Dat nickname: 3..24 ky tu a-z, 0-9 hoac _");
@@ -283,6 +320,10 @@ static int submit_input(char *line, struct client_state *state)
     if (strcmp(line, "/echo") == 0 || strncmp(line, "/echo ", 6) == 0)
         return submit_echo(line[5] == ' ' ? line + 6 : "", state);
     normalize_command(line);
+    if (!validate_account_input(line)) {
+        fprintf(stderr, "Sai cu phap tai khoan, ten hoac mat khau\n");
+        return 0;
+    }
     if (!valid_private_input(line)) {
         fprintf(stderr, "PMSG can NAME va noi dung 1..1000 byte\n");
         return 0;
@@ -296,6 +337,7 @@ static int submit_input(char *line, struct client_state *state)
     return 0;
 }
 
+/* 7. Điểm bắt đầu chương trình. */
 int main(int argc, char **argv)
 {
     unsigned short port;
