@@ -17,7 +17,6 @@
 #define LINE_MAX_BYTES 4096
 #define OUT_CAPACITY 16384
 
-/* Mỗi thông điệp có tối đa 4096 byte nội dung, kết thúc bằng CRLF (\r\n). */
 
 struct line_reader {
     char data[LINE_MAX_BYTES + 2];
@@ -29,12 +28,14 @@ struct out_queue {
     size_t used;
 };
 
+
 typedef int (*line_callback)(const char *line, void *context);
 
 
 struct client_state {
     struct out_queue output;
     int input_done;
+    int logged_in; /* Theo dõi phiên để chỉ đồng bộ khi đã xác thực. */
 };
 
 int line_feed(struct line_reader *reader, const char *data, size_t length, line_callback callback,
@@ -60,7 +61,34 @@ static int validate_account_input(const char *line);
 static int validate_friend_input(const char *line);
 static void display_friend_event(const char *line);
 static int validate_message_input(const char *line);
+static int refresh_account_lists(const char *line, struct client_state *state);
 int main(int argc, char **argv);
+
+/* Đồng bộ bạn bè/lời mời sau LOGIN và khi quan hệ hoặc trạng thái bạn bè thay đổi. */
+static int refresh_account_lists(const char *line, struct client_state *state)
+{
+    int login = strncmp(line, "100 LOGGED IN ", 14) == 0;
+    if (login)
+        state->logged_in = 1;
+    if (!strcmp(line, "100 LOGGED OUT"))
+        state->logged_in = 0;
+    if (!state->logged_in || state->input_done)
+        return 0;
+    if (login) {
+        if (queue_line(&state->output, "FRIENDS") < 0 ||
+            queue_line(&state->output, "REQUESTS") < 0)
+            return -1;
+    } else if (!strncmp(line, "EVENT FRIEND_", 13) ||
+               !strncmp(line, "EVENT UNFRIENDED ", 17) ||
+               !strncmp(line, "EVENT ONLINE ", 13) || !strncmp(line, "EVENT OFFLINE ", 14) ||
+               !strcmp(line, "100 ACCEPTED") || !strcmp(line, "100 REJECTED") ||
+               !strcmp(line, "100 UNFRIENDED")) {
+        if (queue_line(&state->output, "FRIENDS") < 0 ||
+            queue_line(&state->output, "REQUESTS") < 0)
+            return -1;
+    }
+    return 0;
+}
 
 /* Tách tên người nhận, giữ nội dung có dấu cách và chặn tin rỗng/quá 1000 byte. */
 static int validate_message_input(const char *line)
@@ -316,6 +344,8 @@ int flush_queue(int fd, struct out_queue *queue)
 static int print_line(const char *line, void *context)
 {
     struct client_state *state = context;
+    if (refresh_account_lists(line, state) < 0)
+        return -1;
     if (refresh_users_after_join(line, state) < 0)
         return -1;
     if (strncmp(line, "EVENT ", 6) == 0)
@@ -395,6 +425,7 @@ static int submit_input(char *line, struct client_state *state)
     }
     return 0;
 }
+
 
 int main(int argc, char **argv)
 {
