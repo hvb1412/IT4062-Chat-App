@@ -17,6 +17,7 @@
 #define LINE_MAX_BYTES 4096
 #define OUT_CAPACITY 16384
 
+/* Mỗi thông điệp có tối đa 4096 byte nội dung, kết thúc bằng CRLF (\r\n). */
 
 struct line_reader {
     char data[LINE_MAX_BYTES + 2];
@@ -58,8 +59,25 @@ static int valid_account_name(const char *name);
 static int validate_account_input(const char *line);
 static int validate_friend_input(const char *line);
 static void display_friend_event(const char *line);
+static int validate_message_input(const char *line);
 int main(int argc, char **argv);
 
+/* Tách tên người nhận, giữ nội dung có dấu cách và chặn tin rỗng/quá 1000 byte. */
+static int validate_message_input(const char *line)
+{
+    char copy[LINE_MAX_BYTES + 1];
+    strcpy(copy, line);
+    char *save;
+    char *command = strtok_r(copy, " ", &save);
+    if (!command || strcmp(command, "MSG"))
+        return 1;
+    char *target = strtok_r(NULL, " ", &save);
+    if (!target || !valid_account_name(target))
+        return 0;
+    while (*save == ' ')
+        ++save;
+    return *save && strlen(save) <= 1000;
+}
 
 /* Bổ sung cách hiển thị kết quả kết bạn và hủy bạn. */
 static void display_friend_event(const char *line)
@@ -141,6 +159,7 @@ static void display_account_event(const char *line)
         display_event(line);
 }
 
+/* Giới thiệu các lệnh tài khoản mà không xóa hướng dẫn tuần 3. */
 static void show_account_help(void)
 {
     puts("Tai khoan: /register NAME PASS, /login NAME PASS, /logout, /passwd OLD NEW");
@@ -358,6 +377,10 @@ static int submit_input(char *line, struct client_state *state)
     }
     if (!validate_friend_input(line)) {
         fprintf(stderr, "Sai lenh ban be hoac ten nguoi nhan\n");
+        return 0;
+    }
+    if (!validate_message_input(line)) {
+        fprintf(stderr, "MSG can ten hop le va noi dung 1..1000 byte\n");
         return 0;
     }
     if (!valid_private_input(line)) {
