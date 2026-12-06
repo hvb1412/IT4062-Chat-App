@@ -33,6 +33,7 @@ struct out_queue {
 struct client {
   int fd;
   int read_closed; /* Dừng đọc sau EOF hoặc QUIT. */
+  int account_id; /* 0 nếu chưa LOGIN, ngược lại là vị trí trong mảng + 1. */
   char nickname[NAME_MAX_BYTES + 1];
   struct line_reader input;
   struct out_queue output;
@@ -161,29 +162,23 @@ static int valid_name(const char *name) {
   return 1;
 }
 
-static int register_account(struct client *client, char *args) {
-  for (size_t i = 0; args[i] != '\0'; i++) {
-    unsigned char ch = (unsigned char)args[i];
-    if (ch < 32 || ch == 127) {
-      return queue_line(&client->output, "400 CONTROL CHARACTER");
-    }
-  }
+static int valid_password(const char *password) {
+  size_t length = strlen(password);
+  return length >= 8 && length <= PASSWORD_MAX;
+}
 
-  char *name = strtok(args, " ");
-  char *password = strtok(NULL, " ");
-  if (name == NULL || password == NULL || strtok(NULL, " ") != NULL || !valid_name(name)) {
-    return queue_line(&client->output, "400 INVALID ACCOUNT INPUT");
-  }
-
-  size_t password_length = strlen(password);
-  if (password_length < 8 || password_length > PASSWORD_MAX) {
-    return queue_line(&client->output, "400 INVALID ACCOUNT INPUT");
-  }
-
+static int find_account_id(const char *name) {
   for (int i = 0; i < account_count; i++) {
     if (strcmp(accounts[i].name, name) == 0) {
-      return queue_line(&client->output, "409 USER EXISTS");
+      return i + 1;
     }
+  }
+  return 0;
+}
+
+static int register_account(struct client *client, const char *name, const char *password) {
+  if (find_account_id(name) != 0) {
+    return queue_line(&client->output, "409 USER EXISTS");
   }
   if (account_count == MAX_ACCOUNTS) {
     return queue_line(&client->output, "507 ACCOUNT LIMIT");
@@ -196,6 +191,95 @@ static int register_account(struct client *client, char *args) {
   strcpy(accounts[account_count].password, password);
   account_count++;
   return 0;
+}
+
+static int login_account(struct client *client, const char *name, const char *password) {
+  int id = find_account_id(name);
+  if (id == 0 || strcmp(accounts[id - 1].password, password) != 0) {
+    return queue_line(&client->output, "403 BAD CREDENTIALS");
+  }
+
+  for (int i = 0; i < MAX_CLIENTS; i++) {
+    if (clients[i].fd >= 0 && !clients[i].read_closed && clients[i].account_id == id) {
+      return queue_line(&client->output, "409 ACCOUNT ONLINE");
+    }
+  }
+
+  char response[sizeof("100 LOGGED IN ") + NAME_MAX_BYTES];
+  snprintf(response, sizeof(response), "100 LOGGED IN %s", name);
+  if (queue_line(&client->output, response) < 0) {
+    return -1;
+  }
+  client->account_id = id;
+  return 0;
+}
+
+static int change_password(struct client *client, const char *old_password, const char *new_password) {
+  if (client->account_id == 0) {
+    return queue_line(&client->output, "401 LOGIN REQUIRED");
+  }
+  if (!valid_password(new_password)) {
+    return queue_line(&client->output, "400 PASSWORD LENGTH 8..128");
+  }
+
+  struct account *account = &accounts[client->account_id - 1];
+  if (strcmp(account->password, old_password) != 0) {
+    return queue_line(&client->output, "403 BAD CREDENTIALS");
+  }
+  if (queue_line(&client->output, "100 PASSWORD CHANGED") < 0) {
+    return -1;
+  }
+  strcpy(account->password, new_password);
+  return 0;
+}
+
+static int is_command(const char *line, const char *command) {
+  size_t length = strlen(command);
+  return strncmp(line, command, length) == 0 && (line[length] == ' ' || line[length] == '\0');
+}
+
+static int handle_account_command(struct client *client, char *line) {
+  for (size_t i = 0; line[i] != '\0'; i++) {
+    unsigned char ch = (unsigned char)line[i];
+    if (ch < 32 || ch == 127) {
+      return queue_line(&client->output, "400 CONTROL CHARACTER");
+    }
+  }
+
+  char *command = strtok(line, " ");
+  char *first = strtok(NULL, " ");
+  if (strcmp(command, "LOGOUT") == 0) {
+    if (first != NULL) {
+      return queue_line(&client->output, "400 SYNTAX");
+    }
+    if (client->account_id == 0) {
+      return queue_line(&client->output, "401 LOGIN REQUIRED");
+    }
+    if (queue_line(&client->output, "100 LOGGED OUT") < 0) {
+      return -1;
+    }
+    client->account_id = 0;
+    return 0;
+  }
+
+  char *second = strtok(NULL, " ");
+  int registering = strcmp(command, "REGISTER") == 0;
+  if (first == NULL || second == NULL || strtok(NULL, " ") != NULL) {
+    return queue_line(&client->output, registering ? "400 INVALID ACCOUNT INPUT" : "400 SYNTAX");
+  }
+  if (strcmp(command, "PASSWD") == 0) {
+    return change_password(client, first, second);
+  }
+  if (client->account_id != 0) {
+    return queue_line(&client->output, "409 ALREADY LOGGED IN");
+  }
+  if (!valid_name(first) || !valid_password(second)) {
+    return queue_line(&client->output, "400 INVALID ACCOUNT INPUT");
+  }
+  if (registering) {
+    return register_account(client, first, second);
+  }
+  return login_account(client, first, second);
 }
 
 static int join_client(struct client *client, const char *name) {
@@ -268,6 +352,7 @@ static int send_private_message(struct client *sender, char *args) {
 
 static void leave_chat(struct client *client) {
   client->read_closed = 1;
+  client->account_id = 0;
   if (client->nickname[0] == '\0') {
     return;
   }
@@ -337,13 +422,12 @@ static int read_client(struct client *client) {
         response = line + 5;
       } else if (strcmp(line, "JOIN") == 0) {
         response = "400 INVALID NICKNAME";
-      } else if (strncmp(line, "REGISTER ", 9) == 0) {
-        if (register_account(client, client->input.data + 9) < 0) {
+      } else if (is_command(line, "REGISTER") || is_command(line, "LOGIN") ||
+                 is_command(line, "LOGOUT") || is_command(line, "PASSWD")) {
+        if (handle_account_command(client, client->input.data) < 0) {
           return -1;
         }
         continue;
-      } else if (strcmp(line, "REGISTER") == 0) {
-        response = "400 INVALID ACCOUNT INPUT";
       } else if (*line != '\0' && client->nickname[0] == '\0') {
         response = "401 JOIN REQUIRED";
       } else if (strcmp(line, "WHO") == 0) {
