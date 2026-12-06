@@ -14,8 +14,10 @@
 #define BUFFER_SIZE 1024
 #define LINE_MAX_BYTES 4096
 #define OUT_CAPACITY 16384
-#define NICKNAME_MAX 24
+#define NAME_MAX_BYTES 24
 #define MESSAGE_MAX 1000
+#define MAX_ACCOUNTS 100
+#define PASSWORD_MAX 128
 
 struct line_reader {
   char data[LINE_MAX_BYTES + 1];
@@ -31,12 +33,20 @@ struct out_queue {
 struct client {
   int fd;
   int read_closed; /* Dừng đọc sau EOF hoặc QUIT. */
-  char nickname[NICKNAME_MAX + 1];
+  char nickname[NAME_MAX_BYTES + 1];
   struct line_reader input;
   struct out_queue output;
 };
 
+struct account {
+  char name[NAME_MAX_BYTES + 1];
+  char password[PASSWORD_MAX + 1];
+};
+
 static struct client clients[MAX_CLIENTS];
+/* Tài khoản dùng thử tồn tại trong RAM cho tới khi server tắt. */
+static struct account accounts[MAX_ACCOUNTS];
+static int account_count;
 static volatile sig_atomic_t stop_requested = 0;
 static void handle_stop(int signal_number) {
   (void)signal_number;
@@ -136,17 +146,61 @@ static struct client *find_client_by_name(const char *name) {
   return NULL;
 }
 
-static int join_client(struct client *client, const char *name) {
+static int valid_name(const char *name) {
   size_t length = strlen(name);
-  if (length < 3 || length > NICKNAME_MAX) {
-    return queue_line(&client->output, "400 INVALID NICKNAME");
+  if (length < 3 || length > NAME_MAX_BYTES) {
+    return 0;
   }
 
   for (size_t i = 0; i < length; i++) {
     char ch = name[i];
     if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_')) {
-      return queue_line(&client->output, "400 INVALID NICKNAME");
+      return 0;
     }
+  }
+  return 1;
+}
+
+static int register_account(struct client *client, char *args) {
+  for (size_t i = 0; args[i] != '\0'; i++) {
+    unsigned char ch = (unsigned char)args[i];
+    if (ch < 32 || ch == 127) {
+      return queue_line(&client->output, "400 CONTROL CHARACTER");
+    }
+  }
+
+  char *name = strtok(args, " ");
+  char *password = strtok(NULL, " ");
+  if (name == NULL || password == NULL || strtok(NULL, " ") != NULL || !valid_name(name)) {
+    return queue_line(&client->output, "400 INVALID ACCOUNT INPUT");
+  }
+
+  size_t password_length = strlen(password);
+  if (password_length < 8 || password_length > PASSWORD_MAX) {
+    return queue_line(&client->output, "400 INVALID ACCOUNT INPUT");
+  }
+
+  for (int i = 0; i < account_count; i++) {
+    if (strcmp(accounts[i].name, name) == 0) {
+      return queue_line(&client->output, "409 USER EXISTS");
+    }
+  }
+  if (account_count == MAX_ACCOUNTS) {
+    return queue_line(&client->output, "507 ACCOUNT LIMIT");
+  }
+  if (queue_line(&client->output, "100 REGISTERED") < 0) {
+    return -1;
+  }
+
+  strcpy(accounts[account_count].name, name);
+  strcpy(accounts[account_count].password, password);
+  account_count++;
+  return 0;
+}
+
+static int join_client(struct client *client, const char *name) {
+  if (!valid_name(name)) {
+    return queue_line(&client->output, "400 INVALID NICKNAME");
   }
 
   if (client->nickname[0] != '\0' || find_client_by_name(name) != NULL) {
@@ -157,12 +211,12 @@ static int join_client(struct client *client, const char *name) {
     return -1;
   }
 
-  memcpy(client->nickname, name, length + 1);
+  strcpy(client->nickname, name);
   return 0;
 }
 
 static int list_joined_clients(struct client *requester) {
-  char response[sizeof("ITEM USER ") + NICKNAME_MAX];
+  char response[sizeof("ITEM USER ") + NAME_MAX_BYTES];
 
   for (int i = 0; i < MAX_CLIENTS; i++) {
     struct client *peer = &clients[i];
@@ -218,7 +272,7 @@ static void leave_chat(struct client *client) {
     return;
   }
 
-  char event[sizeof("EVENT LEFT ") + NICKNAME_MAX];
+  char event[sizeof("EVENT LEFT ") + NAME_MAX_BYTES];
   snprintf(event, sizeof(event), "EVENT LEFT %s", client->nickname);
   /* Giải phóng nickname khi rời chat để chỉ phát thông báo một lần. */
   client->nickname[0] = '\0';
@@ -283,6 +337,13 @@ static int read_client(struct client *client) {
         response = line + 5;
       } else if (strcmp(line, "JOIN") == 0) {
         response = "400 INVALID NICKNAME";
+      } else if (strncmp(line, "REGISTER ", 9) == 0) {
+        if (register_account(client, client->input.data + 9) < 0) {
+          return -1;
+        }
+        continue;
+      } else if (strcmp(line, "REGISTER") == 0) {
+        response = "400 INVALID ACCOUNT INPUT";
       } else if (*line != '\0' && client->nickname[0] == '\0') {
         response = "401 JOIN REQUIRED";
       } else if (strcmp(line, "WHO") == 0) {
