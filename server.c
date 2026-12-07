@@ -445,6 +445,79 @@ static int handle_friend_command(struct client *client, char *line) {
   return answer_friend_request(client, target_id, strcmp(command, "ACCEPT") == 0);
 }
 
+static int queue_chat_event(struct client *sender, struct client *recipient,
+                            const char *event, const char *response) {
+  size_t previous_size = recipient->output.used;
+  if (queue_line(&recipient->output, event) < 0) {
+    return queue_line(&sender->output, "503 RECIPIENT TOO SLOW");
+  }
+  if (queue_line(&sender->output, response) < 0) {
+    /* Bỏ sự kiện vừa xếp nếu hàng đợi người gửi đã hết chỗ cho phản hồi. */
+    recipient->output.used = previous_size;
+    return -1;
+  }
+  return 0;
+}
+
+static int handle_direct_command(struct client *sender, char *line) {
+  if (has_control_character(line)) {
+    return queue_line(&sender->output, "400 CONTROL CHARACTER");
+  }
+  int sender_id = sender->account_id;
+  if (sender_id == 0) {
+    return queue_line(&sender->output, "401 LOGIN REQUIRED");
+  }
+
+  int ending = is_command(line, "ENDCHAT");
+  char *name = strchr(line, ' ');
+  if (name == NULL) {
+    return queue_line(&sender->output, "400 SYNTAX OR MESSAGE LENGTH");
+  }
+  while (*name == ' ') {
+    name++;
+  }
+
+  /* Chỉ tách tên người nhận để giữ nguyên dấu cách bên trong nội dung. */
+  char *message = name;
+  while (*message != '\0' && *message != ' ') {
+    message++;
+  }
+  if (*message == ' ') {
+    *message = '\0';
+    message++;
+    while (*message == ' ') {
+      message++;
+    }
+  }
+  size_t length = strlen(message);
+  if (*name == '\0' || (ending && length != 0) ||
+      (!ending && (length == 0 || length > MESSAGE_MAX))) {
+    return queue_line(&sender->output, "400 SYNTAX OR MESSAGE LENGTH");
+  }
+
+  int recipient_id = find_account_id(name);
+  if (recipient_id == 0) {
+    return queue_line(&sender->output, "404 NO USER");
+  }
+  if (!friends[sender_id][recipient_id]) {
+    return queue_line(&sender->output, "403 FRIEND REQUIRED");
+  }
+
+  struct client *recipient = find_client_by_account_id(recipient_id);
+  if (recipient == NULL) {
+    return queue_line(&sender->output, "409 USER OFFLINE");
+  }
+
+  const char *sender_name = accounts[sender_id - 1].name;
+  char event[sizeof("EVENT DM ") + NAME_MAX_BYTES + 1 + MESSAGE_MAX];
+  if (ending) {
+    snprintf(event, sizeof(event), "EVENT CHAT_ENDED %s", sender_name);
+    return queue_chat_event(sender, recipient, event, "100 CHAT ENDED");
+  }
+  snprintf(event, sizeof(event), "EVENT DM %s %s", sender_name, message);
+  return queue_chat_event(sender, recipient, event, "100 SENT");
+}
+
 static int join_client(struct client *client, const char *name) {
   if (!valid_name(name)) {
     return queue_line(&client->output, "400 INVALID NICKNAME");
@@ -501,16 +574,7 @@ static int send_private_message(struct client *sender, char *args) {
 
   char event[LINE_MAX_BYTES + 1];
   snprintf(event, sizeof(event), "EVENT PMSG %s %s", sender->nickname, message);
-  size_t previous_size = recipient->output.used;
-  if (queue_line(&recipient->output, event) < 0) {
-    return queue_line(&sender->output, "503 RECIPIENT TOO SLOW");
-  }
-  if (queue_line(&sender->output, "100 SENT") < 0) {
-    /* Bỏ tin vừa xếp nếu hàng đợi người gửi đã hết chỗ cho phản hồi. */
-    recipient->output.used = previous_size;
-    return -1;
-  }
-  return 0;
+  return queue_chat_event(sender, recipient, event, "100 SENT");
 }
 
 static void leave_chat(struct client *client) {
@@ -595,6 +659,11 @@ static int read_client(struct client *client) {
                  is_command(line, "ACCEPT") || is_command(line, "REJECT") ||
                  is_command(line, "UNFRIEND") || is_command(line, "FRIENDS")) {
         if (handle_friend_command(client, client->input.data) < 0) {
+          return -1;
+        }
+        continue;
+      } else if (is_command(line, "MSG") || is_command(line, "ENDCHAT")) {
+        if (handle_direct_command(client, client->input.data) < 0) {
           return -1;
         }
         continue;
