@@ -48,6 +48,8 @@ static struct client clients[MAX_CLIENTS];
 /* Tài khoản dùng thử tồn tại trong RAM cho tới khi server tắt. */
 static struct account accounts[MAX_ACCOUNTS];
 static int account_count;
+/* friend_requests[a][b] bằng 1 khi tài khoản a đã gửi lời mời cho b. */
+static unsigned char friend_requests[MAX_ACCOUNTS + 1][MAX_ACCOUNTS + 1];
 static volatile sig_atomic_t stop_requested = 0;
 static void handle_stop(int signal_number) {
   (void)signal_number;
@@ -176,6 +178,15 @@ static int find_account_id(const char *name) {
   return 0;
 }
 
+static struct client *find_client_by_account_id(int account_id) {
+  for (int i = 0; i < MAX_CLIENTS; i++) {
+    if (clients[i].fd >= 0 && !clients[i].read_closed && clients[i].account_id == account_id) {
+      return &clients[i];
+    }
+  }
+  return NULL;
+}
+
 static int register_account(struct client *client, const char *name, const char *password) {
   if (find_account_id(name) != 0) {
     return queue_line(&client->output, "409 USER EXISTS");
@@ -199,10 +210,8 @@ static int login_account(struct client *client, const char *name, const char *pa
     return queue_line(&client->output, "403 BAD CREDENTIALS");
   }
 
-  for (int i = 0; i < MAX_CLIENTS; i++) {
-    if (clients[i].fd >= 0 && !clients[i].read_closed && clients[i].account_id == id) {
-      return queue_line(&client->output, "409 ACCOUNT ONLINE");
-    }
+  if (find_client_by_account_id(id) != NULL) {
+    return queue_line(&client->output, "409 ACCOUNT ONLINE");
   }
 
   char response[sizeof("100 LOGGED IN ") + NAME_MAX_BYTES];
@@ -238,12 +247,19 @@ static int is_command(const char *line, const char *command) {
   return strncmp(line, command, length) == 0 && (line[length] == ' ' || line[length] == '\0');
 }
 
-static int handle_account_command(struct client *client, char *line) {
+static int has_control_character(const char *line) {
   for (size_t i = 0; line[i] != '\0'; i++) {
     unsigned char ch = (unsigned char)line[i];
     if (ch < 32 || ch == 127) {
-      return queue_line(&client->output, "400 CONTROL CHARACTER");
+      return 1;
     }
+  }
+  return 0;
+}
+
+static int handle_account_command(struct client *client, char *line) {
+  if (has_control_character(line)) {
+    return queue_line(&client->output, "400 CONTROL CHARACTER");
   }
 
   char *command = strtok(line, " ");
@@ -280,6 +296,69 @@ static int handle_account_command(struct client *client, char *line) {
     return register_account(client, first, second);
   }
   return login_account(client, first, second);
+}
+
+static int add_friend_request(struct client *sender, const char *name) {
+  int sender_id = sender->account_id;
+  int recipient_id = find_account_id(name);
+  if (recipient_id == 0) {
+    return queue_line(&sender->output, "404 NO USER");
+  }
+  if (recipient_id == sender_id) {
+    return queue_line(&sender->output, "400 SELF REQUEST");
+  }
+  if (friend_requests[sender_id][recipient_id] || friend_requests[recipient_id][sender_id]) {
+    return queue_line(&sender->output, "409 INVITATION EXISTS");
+  }
+  if (queue_line(&sender->output, "100 INVITED") < 0) {
+    return -1;
+  }
+  friend_requests[sender_id][recipient_id] = 1;
+
+  struct client *recipient = find_client_by_account_id(recipient_id);
+  if (recipient != NULL) {
+    char event[sizeof("EVENT FRIEND_REQUEST ") + NAME_MAX_BYTES];
+    snprintf(event, sizeof(event), "EVENT FRIEND_REQUEST %s", accounts[sender_id - 1].name);
+    /* Lời mời vẫn xem được bằng REQUESTS nếu bộ đệm gửi đã đầy. */
+    (void)queue_line(&recipient->output, event);
+  }
+  return 0;
+}
+
+static int list_friend_requests(struct client *client) {
+  char response[sizeof("ITEM REQUEST ") + NAME_MAX_BYTES];
+  for (int sender_id = 1; sender_id <= account_count; sender_id++) {
+    if (!friend_requests[sender_id][client->account_id]) {
+      continue;
+    }
+    snprintf(response, sizeof(response), "ITEM REQUEST %s", accounts[sender_id - 1].name);
+    if (queue_line(&client->output, response) < 0) {
+      return -1;
+    }
+  }
+  return queue_line(&client->output, "100 END");
+}
+
+static int handle_friend_command(struct client *client, char *line) {
+  if (has_control_character(line)) {
+    return queue_line(&client->output, "400 CONTROL CHARACTER");
+  }
+  if (client->account_id == 0) {
+    return queue_line(&client->output, "401 LOGIN REQUIRED");
+  }
+
+  char *command = strtok(line, " ");
+  char *name = strtok(NULL, " ");
+  if (strcmp(command, "REQUESTS") == 0) {
+    if (name != NULL) {
+      return queue_line(&client->output, "400 SYNTAX");
+    }
+    return list_friend_requests(client);
+  }
+  if (name == NULL || strtok(NULL, " ") != NULL) {
+    return queue_line(&client->output, "400 SYNTAX");
+  }
+  return add_friend_request(client, name);
 }
 
 static int join_client(struct client *client, const char *name) {
@@ -425,6 +504,11 @@ static int read_client(struct client *client) {
       } else if (is_command(line, "REGISTER") || is_command(line, "LOGIN") ||
                  is_command(line, "LOGOUT") || is_command(line, "PASSWD")) {
         if (handle_account_command(client, client->input.data) < 0) {
+          return -1;
+        }
+        continue;
+      } else if (is_command(line, "ADD") || is_command(line, "REQUESTS")) {
+        if (handle_friend_command(client, client->input.data) < 0) {
           return -1;
         }
         continue;
