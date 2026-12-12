@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <signal.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <sys/select.h>
 #include <netinet/in.h>
@@ -52,10 +53,33 @@ static int account_count;
 static unsigned char friend_requests[MAX_ACCOUNTS + 1][MAX_ACCOUNTS + 1];
 /* Khi a và b là bạn, cả friends[a][b] và friends[b][a] đều bằng 1. */
 static unsigned char friends[MAX_ACCOUNTS + 1][MAX_ACCOUNTS + 1];
+static FILE *log_file;
 static volatile sig_atomic_t stop_requested = 0;
 static void handle_stop(int signal_number) {
   (void)signal_number;
   stop_requested = 1;
+}
+
+/* Ghi một dòng UTC từ tên sự kiện cố định và thông tin tài khoản. */
+static int audit(const char *event, int fd, int account_id) {
+  if (log_file == NULL) {
+    return 0;
+  }
+
+  time_t now = time(NULL);
+  const struct tm *utc = now == (time_t)-1 ? NULL : gmtime(&now);
+  char timestamp[32];
+  if (utc == NULL || strftime(timestamp, sizeof(timestamp), "%Y-%m-%dT%H:%M:%SZ", utc) == 0) {
+    strcpy(timestamp, "unknown");
+  }
+
+  const char *name = account_id == 0 ? "-" : accounts[account_id - 1].name;
+  if (fprintf(log_file, "%s event=%s fd=%d user=%s\n", timestamp, event, fd, name) < 0 ||
+      fflush(log_file) == EOF) {
+    perror("write audit log");
+    return -1;
+  }
+  return 0;
 }
 
 int read_line_byte(struct line_reader *reader, char byte) {
@@ -214,6 +238,7 @@ static void logout_account(struct client *client) {
   if (account_id == 0) {
     return;
   }
+  audit("LOGOUT", client->fd, account_id);
   client->account_id = 0;
   notify_friends(account_id, "OFFLINE");
 }
@@ -232,12 +257,14 @@ static int register_account(struct client *client, const char *name, const char 
   strcpy(accounts[account_count].name, name);
   strcpy(accounts[account_count].password, password);
   account_count++;
+  audit("REGISTER", client->fd, account_count);
   return 0;
 }
 
 static int login_account(struct client *client, const char *name, const char *password) {
   int id = find_account_id(name);
   if (id == 0 || strcmp(accounts[id - 1].password, password) != 0) {
+    audit("LOGIN_FAILED", client->fd, 0);
     return queue_line(&client->output, "403 BAD CREDENTIALS");
   }
 
@@ -251,6 +278,7 @@ static int login_account(struct client *client, const char *name, const char *pa
     return -1;
   }
   client->account_id = id;
+  audit("LOGIN", client->fd, id);
   notify_friends(id, "ONLINE");
   return 0;
 }
@@ -271,6 +299,7 @@ static int change_password(struct client *client, const char *old_password, cons
     return -1;
   }
   strcpy(account->password, new_password);
+  audit("PASSWORD_CHANGED", client->fd, client->account_id);
   return 0;
 }
 
@@ -339,6 +368,7 @@ static int add_friend_request(struct client *sender, int recipient_id) {
     return -1;
   }
   friend_requests[sender_id][recipient_id] = 1;
+  audit("FRIEND_REQUEST", sender->fd, sender_id);
   queue_account_event(recipient_id, "FRIEND_REQUEST", sender_id);
   return 0;
 }
@@ -357,7 +387,9 @@ static int answer_friend_request(struct client *client, int sender_id, int accep
     friends[account_id][sender_id] = 1;
     friends[sender_id][account_id] = 1;
   }
-  queue_account_event(sender_id, accepted ? "FRIEND_ACCEPTED" : "FRIEND_REJECTED", account_id);
+  const char *event = accepted ? "FRIEND_ACCEPTED" : "FRIEND_REJECTED";
+  audit(event, client->fd, account_id);
+  queue_account_event(sender_id, event, account_id);
   return 0;
 }
 
@@ -372,6 +404,7 @@ static int unfriend_account(struct client *client, int friend_id) {
 
   friends[account_id][friend_id] = 0;
   friends[friend_id][account_id] = 0;
+  audit("UNFRIENDED", client->fd, account_id);
   queue_account_event(friend_id, "UNFRIENDED", account_id);
   return 0;
 }
@@ -446,7 +479,7 @@ static int handle_friend_command(struct client *client, char *line) {
 }
 
 static int queue_chat_event(struct client *sender, struct client *recipient,
-                            const char *event, const char *response) {
+                            const char *event, const char *response, const char *activity) {
   size_t previous_size = recipient->output.used;
   if (queue_line(&recipient->output, event) < 0) {
     return queue_line(&sender->output, "503 RECIPIENT TOO SLOW");
@@ -456,6 +489,7 @@ static int queue_chat_event(struct client *sender, struct client *recipient,
     recipient->output.used = previous_size;
     return -1;
   }
+  audit(activity, sender->fd, sender->account_id);
   return 0;
 }
 
@@ -512,10 +546,10 @@ static int handle_direct_command(struct client *sender, char *line) {
   char event[sizeof("EVENT DM ") + NAME_MAX_BYTES + 1 + MESSAGE_MAX];
   if (ending) {
     snprintf(event, sizeof(event), "EVENT CHAT_ENDED %s", sender_name);
-    return queue_chat_event(sender, recipient, event, "100 CHAT ENDED");
+    return queue_chat_event(sender, recipient, event, "100 CHAT ENDED", "CHAT_ENDED");
   }
   snprintf(event, sizeof(event), "EVENT DM %s %s", sender_name, message);
-  return queue_chat_event(sender, recipient, event, "100 SENT");
+  return queue_chat_event(sender, recipient, event, "100 SENT", "DIRECT_MESSAGE");
 }
 
 static int join_client(struct client *client, const char *name) {
@@ -574,7 +608,7 @@ static int send_private_message(struct client *sender, char *args) {
 
   char event[LINE_MAX_BYTES + 1];
   snprintf(event, sizeof(event), "EVENT PMSG %s %s", sender->nickname, message);
-  return queue_chat_event(sender, recipient, event, "100 SENT");
+  return queue_chat_event(sender, recipient, event, "100 SENT", "PRIVATE_MESSAGE");
 }
 
 static void leave_chat(struct client *client) {
@@ -612,6 +646,7 @@ static int read_client(struct client *client) {
 
   if (received == 0) {
     if (client->input.used > 0 || client->input.saw_cr) {
+      audit("INVALID_FRAME", client->fd, client->account_id);
       return -1;
     }
     /* Client đóng chiều gửi, server vẫn gửi nốt phản hồi đang chờ. */
@@ -623,6 +658,7 @@ static int read_client(struct client *client) {
   for (ssize_t i = 0; i < received; i++) {
     int result = read_line_byte(&client->input, buffer[i]);
     if (result < 0) {
+      audit("INVALID_FRAME", client->fd, client->account_id);
       return -1;
     }
     if (result == 1) {
@@ -693,6 +729,7 @@ static int read_client(struct client *client) {
 
 static void close_client(struct client *client) {
   leave_chat(client);
+  audit("DISCONNECT", client->fd, 0);
   printf("Client %d disconnected!\n", client->fd);
   close(client->fd);
   client->fd = -1;
@@ -744,6 +781,22 @@ int main(void) {
   /* 3. Bắt đầu lắng nghe */
   if(listen(listener, 5) < 0) {
     perror("listen");
+    close(listener);
+    return EXIT_FAILURE;
+  }
+
+  const char *log_path = getenv("CHAT_LOG");
+  if (log_path == NULL || log_path[0] == '\0') {
+    log_path = "server.log";
+  }
+  log_file = fopen(log_path, "a");
+  if (log_file == NULL) {
+    perror("open audit log");
+    close(listener);
+    return EXIT_FAILURE;
+  }
+  if (audit("SERVER_START", -1, 0) < 0) {
+    fclose(log_file);
     close(listener);
     return EXIT_FAILURE;
   }
@@ -857,6 +910,7 @@ int main(void) {
       } else {
         memset(&clients[slot], 0, sizeof(clients[slot]));
         clients[slot].fd = client_socket;
+        audit("CONNECT", client_socket, 0);
         printf("Client %d connected!\n", client_socket);
       }
     }
@@ -864,11 +918,18 @@ int main(void) {
 
   for(int i = 0; i < MAX_CLIENTS; i++) {
     if(clients[i].fd != -1) {
-      close(clients[i].fd);
+      close_client(&clients[i]);
     }
   }
 
   close(listener);
+  if (audit("SERVER_STOP", -1, 0) < 0) {
+    exit_status = EXIT_FAILURE;
+  }
+  if (fclose(log_file) == EOF) {
+    perror("close audit log");
+    exit_status = EXIT_FAILURE;
+  }
 
   return exit_status;
 }
