@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +37,7 @@ struct client {
   int fd;
   int read_closed; /* Dừng đọc sau EOF hoặc QUIT. */
   int account_id; /* 0 nếu chưa LOGIN, ngược lại là vị trí trong mảng + 1. */
+  long long last_activity_ms;
   char nickname[NAME_MAX_BYTES + 1];
   struct line_reader input;
   struct out_queue output;
@@ -58,6 +61,35 @@ static volatile sig_atomic_t stop_requested = 0;
 static void handle_stop(int signal_number) {
   (void)signal_number;
   stop_requested = 1;
+}
+
+/* Đếm thời gian bằng đồng hồ đơn điệu và đổi sang mili giây. */
+static long long monotonic_milliseconds(void) {
+  struct timespec now;
+  if (clock_gettime(CLOCK_MONOTONIC, &now) < 0) {
+    perror("clock_gettime");
+    return -1;
+  }
+  return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static int read_timeout_seconds(const char *name, int fallback) {
+  const char *text = getenv(name);
+  if (text == NULL || text[0] == '\0') {
+    return fallback;
+  }
+  for (const char *p = text; *p != '\0'; p++) {
+    if (*p < '0' || *p > '9') {
+      return fallback;
+    }
+  }
+
+  errno = 0;
+  long seconds = strtol(text, NULL, 10);
+  if (errno != 0 || seconds < 1 || seconds > 86400) {
+    return fallback;
+  }
+  return (int)seconds;
 }
 
 /* Ghi một dòng UTC từ tên sự kiện cố định và thông tin tài khoản. */
@@ -654,6 +686,11 @@ static int read_client(struct client *client) {
     return 0;
   }
 
+  client->last_activity_ms = monotonic_milliseconds();
+  if (client->last_activity_ms < 0) {
+    return -1;
+  }
+
   /* Mỗi socket giữ riêng phần dòng còn dang dở giữa các lần recv(). */
   for (ssize_t i = 0; i < received; i++) {
     int result = read_line_byte(&client->input, buffer[i]);
@@ -808,6 +845,8 @@ int main(void) {
     clients[i].fd = -1;
   }
 
+  int guest_seconds = read_timeout_seconds("CHAT_GUEST_SECONDS", 120);
+  int idle_seconds = read_timeout_seconds("CHAT_IDLE_SECONDS", 900);
   int exit_status = EXIT_SUCCESS;
 
   while(!stop_requested) {
@@ -851,8 +890,11 @@ int main(void) {
       break;
     }
 
-    if(activity == 0) {
-      continue;
+    /* Kiểm tra idle cả khi select() hết một giây mà không có dữ liệu. */
+    long long now_ms = monotonic_milliseconds();
+    if (now_ms < 0) {
+      exit_status = EXIT_FAILURE;
+      break;
     }
 
     /* 7. Gửi phản hồi đang chờ rồi đọc dữ liệu mới nếu socket sẵn sàng. */
@@ -873,7 +915,16 @@ int main(void) {
         continue;
       }
 
-      if (client->read_closed && client->output.used == 0) {
+      if (client->read_closed) {
+        if (client->output.used == 0) {
+          close_client(client);
+        }
+        continue;
+      }
+
+      int limit_seconds = client->account_id == 0 ? guest_seconds : idle_seconds;
+      if (now_ms - client->last_activity_ms >= limit_seconds * 1000LL) {
+        audit("IDLE_TIMEOUT", client->fd, client->account_id);
         close_client(client);
       }
     }
@@ -908,8 +959,15 @@ int main(void) {
         perror("set_nonblocking client");
         close(client_socket);
       } else {
+        long long connected_ms = monotonic_milliseconds();
+        if (connected_ms < 0) {
+          close(client_socket);
+          exit_status = EXIT_FAILURE;
+          break;
+        }
         memset(&clients[slot], 0, sizeof(clients[slot]));
         clients[slot].fd = client_socket;
+        clients[slot].last_activity_ms = connected_ms;
         audit("CONNECT", client_socket, 0);
         printf("Client %d connected!\n", client_socket);
       }
