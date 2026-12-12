@@ -21,6 +21,7 @@
 #define MESSAGE_MAX 1000
 #define MAX_ACCOUNTS 100
 #define PASSWORD_MAX 128
+#define MAX_LOGIN_FAILURES 5
 
 struct line_reader {
   char data[LINE_MAX_BYTES + 1];
@@ -35,8 +36,9 @@ struct out_queue {
 
 struct client {
   int fd;
-  int read_closed; /* Dừng đọc sau EOF hoặc QUIT. */
+  int read_closed; /* Dừng đọc khi chờ gửi nốt phản hồi rồi đóng. */
   int account_id; /* 0 nếu chưa LOGIN, ngược lại là vị trí trong mảng + 1. */
+  int login_failures;
   long long last_activity_ms;
   char nickname[NAME_MAX_BYTES + 1];
   struct line_reader input;
@@ -58,6 +60,9 @@ static unsigned char friend_requests[MAX_ACCOUNTS + 1][MAX_ACCOUNTS + 1];
 static unsigned char friends[MAX_ACCOUNTS + 1][MAX_ACCOUNTS + 1];
 static FILE *log_file;
 static volatile sig_atomic_t stop_requested = 0;
+
+static void leave_chat(struct client *client);
+
 static void handle_stop(int signal_number) {
   (void)signal_number;
   stop_requested = 1;
@@ -296,9 +301,18 @@ static int register_account(struct client *client, const char *name, const char 
 static int login_account(struct client *client, const char *name, const char *password) {
   int id = find_account_id(name);
   if (id == 0 || strcmp(accounts[id - 1].password, password) != 0) {
+    client->login_failures++;
     audit("LOGIN_FAILED", client->fd, 0);
-    return queue_line(&client->output, "403 BAD CREDENTIALS");
+    if (queue_line(&client->output, "403 BAD CREDENTIALS") < 0) {
+      return -1;
+    }
+    if (client->login_failures >= MAX_LOGIN_FAILURES) {
+      /* Dừng đọc để vòng select() gửi nốt phản hồi trước khi đóng. */
+      leave_chat(client);
+    }
+    return 0;
   }
+  client->login_failures = 0;
 
   if (find_client_by_account_id(id) != NULL) {
     return queue_line(&client->output, "409 ACCOUNT ONLINE");
@@ -726,6 +740,9 @@ static int read_client(struct client *client) {
                  is_command(line, "LOGOUT") || is_command(line, "PASSWD")) {
         if (handle_account_command(client, client->input.data) < 0) {
           return -1;
+        }
+        if (client->read_closed) {
+          return 0;
         }
         continue;
       } else if (is_command(line, "ADD") || is_command(line, "REQUESTS") ||
