@@ -21,6 +21,8 @@
 #define LINE_MAX_BYTES 4096
 #define OUT_CAPACITY 16384
 
+/* 3. Các kiểu dữ liệu dùng chung. */
+/* Mỗi thông điệp có tối đa 4096 byte nội dung, kết thúc bằng CRLF (\r\n). */
 
 struct line_reader {
     char data[LINE_MAX_BYTES + 2];
@@ -32,8 +34,7 @@ struct out_queue {
     size_t used;
 };
 
-/* Hàm xử lý dòng trả 0 để tiếp tục, 1 để dừng, -1 khi có lỗi.
- * Dòng có ký tự kết thúc NUL và chỉ được sử dụng trong lúc hàm đang chạy. */
+
 typedef int (*line_callback)(const char *line, void *context);
 
 
@@ -44,7 +45,6 @@ struct client_state {
     int logged_in; /* Theo dõi phiên để chỉ đồng bộ khi đã xác thực. */
 };
 
-/* 4. Khai báo hàm để các phần bên dưới có thể gọi lẫn nhau. */
 int line_feed(struct line_reader *reader, const char *data, size_t length, line_callback callback,
     void *context);
 int queue_line(struct out_queue *queue, const char *line);
@@ -76,6 +76,8 @@ static void update_session_identity(const char *line, struct client_state *state
 static void show_session_status(const struct client_state *state);
 static int start_shutdown_deadline(time_t *deadline);
 static int shutdown_has_expired(time_t deadline);
+static int parse_connect_timeout(const char *text, int *seconds);
+static void show_client_usage(const char *program);
 int main(int argc, char **argv);
 
 /* 5. Biến dùng chung của chương trình. */
@@ -83,6 +85,23 @@ static int connect_timeout_seconds = 5;
 static volatile sig_atomic_t stopping;
 
 /* 6. Cài đặt các hàm xử lý. */
+/* Giải thích cách chạy bản tổng hợp và các giới hạn chờ. */
+static void show_client_usage(const char *program)
+{
+    fprintf(stderr, "Usage: %s <server-ipv4> <port 1..65535> [connect-timeout 1..30]\n", program);
+    fprintf(stderr, "Default connect timeout: 5 seconds; shutdown timeout: 5 seconds\n");
+}
+
+/* Cấu hình connect timeout trong khoảng 1..30 giây, từ chối số sai hoặc thừa ký tự. */
+static int parse_connect_timeout(const char *text, int *seconds)
+{
+    unsigned short value;
+    if (parse_port(text, &value) < 0 || value > 30)
+        return -1;
+    *seconds = (int)value;
+    return 0;
+}
+
 /* Đồng hồ đơn điệu tránh timeout sai khi giờ hệ thống bị chỉnh. */
 static int shutdown_has_expired(time_t deadline)
 {
@@ -532,8 +551,12 @@ static int submit_input(char *line, struct client_state *state)
 int main(int argc, char **argv)
 {
     unsigned short port;
-    if (argc != 3 || parse_port(argv[2], &port) < 0) {
-        fprintf(stderr, "Usage: %s <server-ipv4> <port 1..65535>\n", argv[0]);
+    if ((argc != 3 && argc != 4) || parse_port(argv[2], &port) < 0) {
+        show_client_usage(argv[0]);
+        return EXIT_FAILURE;
+    }
+    if (argc == 4 && parse_connect_timeout(argv[3], &connect_timeout_seconds) < 0) {
+        fprintf(stderr, "Connect timeout must be 1..30 seconds\n");
         return EXIT_FAILURE;
     }
     struct sockaddr_in server = {0};
@@ -548,7 +571,6 @@ int main(int argc, char **argv)
         perror("socket");
         return EXIT_FAILURE;
     }
-    /* Ở phiên bản này, lần kết nối ban đầu dùng chế độ chặn; tuần 5 bổ sung giới hạn chờ. */
     if (fd >= FD_SETSIZE || connect_with_timeout(fd, &server) < 0) {
         perror("connect/setup");
         close(fd);
