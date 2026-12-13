@@ -3,19 +3,23 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+/* 1. Thư viện chuẩn C và thư viện hệ thống POSIX. */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/select.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #define LINE_MAX_BYTES 4096
 #define OUT_CAPACITY 16384
+
 
 
 struct line_reader {
@@ -28,7 +32,8 @@ struct out_queue {
     size_t used;
 };
 
-
+/* Hàm xử lý dòng trả 0 để tiếp tục, 1 để dừng, -1 khi có lỗi.
+ * Dòng có ký tự kết thúc NUL và chỉ được sử dụng trong lúc hàm đang chạy. */
 typedef int (*line_callback)(const char *line, void *context);
 
 
@@ -38,6 +43,7 @@ struct client_state {
     int logged_in; /* Theo dõi phiên để chỉ đồng bộ khi đã xác thực. */
 };
 
+/* 4. Khai báo hàm để các phần bên dưới có thể gọi lẫn nhau. */
 int line_feed(struct line_reader *reader, const char *data, size_t length, line_callback callback,
     void *context);
 int queue_line(struct out_queue *queue, const char *line);
@@ -62,7 +68,39 @@ static int validate_friend_input(const char *line);
 static void display_friend_event(const char *line);
 static int validate_message_input(const char *line);
 static int refresh_account_lists(const char *line, struct client_state *state);
+static int connect_with_timeout(int fd, const struct sockaddr_in *server);
 int main(int argc, char **argv);
+
+static int connect_timeout_seconds = 5;
+
+static int connect_with_timeout(int fd, const struct sockaddr_in *server)
+{
+    if (set_nonblocking(fd) < 0)
+        return -1;
+    if (connect(fd, (const struct sockaddr *)server, sizeof(*server)) == 0)
+        return 0;
+    if (errno != EINPROGRESS)
+        return -1;
+    fd_set writes;
+    FD_ZERO(&writes);
+    FD_SET(fd, &writes);
+    struct timeval timeout = {connect_timeout_seconds, 0};
+    int ready = select(fd + 1, NULL, &writes, NULL, &timeout);
+    if (ready <= 0) {
+        if (ready == 0)
+            errno = ETIMEDOUT;
+        return -1;
+    }
+    int error;
+    socklen_t size = sizeof(error);
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) < 0)
+        return -1;
+    if (error) {
+        errno = error;
+        return -1;
+    }
+    return 0;
+}
 
 /* Đồng bộ bạn bè/lời mời sau LOGIN và khi quan hệ hoặc trạng thái bạn bè thay đổi. */
 static int refresh_account_lists(const char *line, struct client_state *state)
@@ -426,7 +464,6 @@ static int submit_input(char *line, struct client_state *state)
     return 0;
 }
 
-
 int main(int argc, char **argv)
 {
     unsigned short port;
@@ -446,8 +483,7 @@ int main(int argc, char **argv)
         perror("socket");
         return EXIT_FAILURE;
     }
-    if (fd >= FD_SETSIZE || connect(fd, (struct sockaddr *)&server, sizeof(server)) < 0 ||
-        set_nonblocking(fd) < 0) {
+    if (fd >= FD_SETSIZE || connect_with_timeout(fd, &server) < 0) {
         perror("connect/setup");
         close(fd);
         return EXIT_FAILURE;
