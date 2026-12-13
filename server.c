@@ -32,6 +32,7 @@ struct line_reader {
 struct out_queue {
   char data[OUT_CAPACITY];
   size_t used;
+  long long write_progress_ms; /* Mốc bắt đầu chờ hoặc lần gửi được byte gần nhất. */
 };
 
 struct client {
@@ -159,6 +160,14 @@ int queue_line(struct out_queue *queue, const char *line) {
     return -1;
   }
 
+  if (queue->used == 0) {
+    long long now_ms = monotonic_milliseconds();
+    if (now_ms < 0) {
+      return -1;
+    }
+    queue->write_progress_ms = now_ms;
+  }
+
   memcpy(queue->data + queue->used, line, length);
   queue->data[queue->used + length] = '\r';
   queue->data[queue->used + length + 1] = '\n';
@@ -182,6 +191,12 @@ int flush_queue(int fd, struct out_queue *queue) {
     if (sent > 0) {
       queue->used -= (size_t)sent;
       memmove(queue->data, queue->data + sent, queue->used);
+      if (queue->used > 0) {
+        queue->write_progress_ms = monotonic_milliseconds();
+        if (queue->write_progress_ms < 0) {
+          return -1;
+        }
+      }
       continue;
     }
 
@@ -864,6 +879,7 @@ int main(void) {
 
   int guest_seconds = read_timeout_seconds("CHAT_GUEST_SECONDS", 120);
   int idle_seconds = read_timeout_seconds("CHAT_IDLE_SECONDS", 900);
+  int write_seconds = read_timeout_seconds("CHAT_WRITE_SECONDS", 30);
   int exit_status = EXIT_SUCCESS;
 
   while(!stop_requested) {
@@ -907,7 +923,7 @@ int main(void) {
       break;
     }
 
-    /* Kiểm tra idle cả khi select() hết một giây mà không có dữ liệu. */
+    /* Kiểm tra timeout cả khi select() hết một giây mà không có dữ liệu. */
     long long now_ms = monotonic_milliseconds();
     if (now_ms < 0) {
       exit_status = EXIT_FAILURE;
@@ -923,6 +939,13 @@ int main(void) {
 
       if (FD_ISSET(client->fd, &write_fds) &&
           flush_queue(client->fd, &client->output) < 0) {
+        close_client(client);
+        continue;
+      }
+
+      if (client->output.used > 0 &&
+          now_ms - client->output.write_progress_ms >= write_seconds * 1000LL) {
+        audit("WRITE_TIMEOUT", client->fd, client->account_id);
         close_client(client);
         continue;
       }
