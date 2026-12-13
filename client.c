@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+/* 1. Thư viện chuẩn C và thư viện hệ thống POSIX. */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -20,7 +21,6 @@
 #define LINE_MAX_BYTES 4096
 #define OUT_CAPACITY 16384
 
-/* Mỗi thông điệp có tối đa 4096 byte nội dung, kết thúc bằng CRLF (\r\n). */
 
 struct line_reader {
     char data[LINE_MAX_BYTES + 2];
@@ -44,6 +44,7 @@ struct client_state {
     int logged_in; /* Theo dõi phiên để chỉ đồng bộ khi đã xác thực. */
 };
 
+/* 4. Khai báo hàm để các phần bên dưới có thể gọi lẫn nhau. */
 int line_feed(struct line_reader *reader, const char *data, size_t length, line_callback callback,
     void *context);
 int queue_line(struct out_queue *queue, const char *line);
@@ -73,6 +74,8 @@ static void stop_client(int signo);
 static int process_stop_request(struct client_state *state);
 static void update_session_identity(const char *line, struct client_state *state);
 static void show_session_status(const struct client_state *state);
+static int start_shutdown_deadline(time_t *deadline);
+static int shutdown_has_expired(time_t deadline);
 int main(int argc, char **argv);
 
 /* 5. Biến dùng chung của chương trình. */
@@ -80,6 +83,23 @@ static int connect_timeout_seconds = 5;
 static volatile sig_atomic_t stopping;
 
 /* 6. Cài đặt các hàm xử lý. */
+/* Đồng hồ đơn điệu tránh timeout sai khi giờ hệ thống bị chỉnh. */
+static int shutdown_has_expired(time_t deadline)
+{
+    struct timespec now;
+    return clock_gettime(CLOCK_MONOTONIC, &now) < 0 || now.tv_sec >= deadline;
+}
+
+/* Tính hạn chờ đóng sau khi đã gửi hết và half-close chiều ghi. */
+static int start_shutdown_deadline(time_t *deadline)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+        return -1;
+    *deadline = now.tv_sec + 5;
+    return 0;
+}
+
 /* Lệnh /status chỉ hiển thị trạng thái cục bộ, không tạo frame mạng. */
 static void show_session_status(const struct client_state *state)
 {
@@ -528,6 +548,7 @@ int main(int argc, char **argv)
         perror("socket");
         return EXIT_FAILURE;
     }
+    /* Ở phiên bản này, lần kết nối ban đầu dùng chế độ chặn; tuần 5 bổ sung giới hạn chờ. */
     if (fd >= FD_SETSIZE || connect_with_timeout(fd, &server) < 0) {
         perror("connect/setup");
         close(fd);
@@ -547,8 +568,14 @@ int main(int argc, char **argv)
     char input[LINE_MAX_BYTES + 1];
     size_t input_used = 0;
     int write_closed = 0;
+    time_t shutdown_deadline = 0;
     int status = EXIT_SUCCESS;
     while (1) {
+        if (write_closed && shutdown_has_expired(shutdown_deadline)) {
+            fprintf(stderr, "Shutdown timed out\n");
+            status = EXIT_FAILURE;
+            break;
+        }
         if (process_stop_request(&state) < 0) {
             status = EXIT_FAILURE;
             break;
@@ -641,6 +668,11 @@ int main(int argc, char **argv)
                 break;
             }
             write_closed = 1;
+            if (start_shutdown_deadline(&shutdown_deadline) < 0) {
+                perror("clock_gettime");
+                status = EXIT_FAILURE;
+                break;
+            }
         }
     }
     close(fd);
