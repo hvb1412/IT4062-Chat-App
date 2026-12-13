@@ -16,9 +16,11 @@
 #include <time.h>
 #include <unistd.h>
 
+/* 2. Hằng số và giới hạn của chương trình. */
 #define LINE_MAX_BYTES 4096
 #define OUT_CAPACITY 16384
 
+/* Mỗi thông điệp có tối đa 4096 byte nội dung, kết thúc bằng CRLF (\r\n). */
 
 struct line_reader {
     char data[LINE_MAX_BYTES + 2];
@@ -35,10 +37,10 @@ struct out_queue {
 typedef int (*line_callback)(const char *line, void *context);
 
 
-
 struct client_state {
     struct out_queue output;
     int input_done;
+    char username[25]; /* Danh tính nhận từ phản hồi LOGIN, không lấy từ lệnh người dùng. */
     int logged_in; /* Theo dõi phiên để chỉ đồng bộ khi đã xác thực. */
 };
 
@@ -69,6 +71,8 @@ static int refresh_account_lists(const char *line, struct client_state *state);
 static int connect_with_timeout(int fd, const struct sockaddr_in *server);
 static void stop_client(int signo);
 static int process_stop_request(struct client_state *state);
+static void update_session_identity(const char *line, struct client_state *state);
+static void show_session_status(const struct client_state *state);
 int main(int argc, char **argv);
 
 /* 5. Biến dùng chung của chương trình. */
@@ -76,6 +80,23 @@ static int connect_timeout_seconds = 5;
 static volatile sig_atomic_t stopping;
 
 /* 6. Cài đặt các hàm xử lý. */
+/* Lệnh /status chỉ hiển thị trạng thái cục bộ, không tạo frame mạng. */
+static void show_session_status(const struct client_state *state)
+{
+    printf("Session: %s\n", state->username[0] ? state->username : "not logged in");
+    printf("Pending bytes: %zu; input: %s\n", state->output.used,
+           state->input_done ? "closed" : "open");
+}
+
+/* Theo dõi danh tính theo xác nhận của server. */
+static void update_session_identity(const char *line, struct client_state *state)
+{
+    if (!strncmp(line, "100 LOGGED IN ", 14))
+        snprintf(state->username, sizeof(state->username), "%.24s", line + 14);
+    else if (!strcmp(line, "100 LOGGED OUT"))
+        state->username[0] = '\0';
+}
+
 /* Xử lý Ctrl+C tại vòng chính, không gọi hàm socket trong signal handler. */
 static int process_stop_request(struct client_state *state)
 {
@@ -401,6 +422,7 @@ int flush_queue(int fd, struct out_queue *queue)
 static int print_line(const char *line, void *context)
 {
     struct client_state *state = context;
+    update_session_identity(line, state);
     if (refresh_account_lists(line, state) < 0)
         return -1;
     if (refresh_users_after_join(line, state) < 0)
@@ -447,6 +469,10 @@ static int request_disconnect(struct client_state *state)
 
 static int submit_input(char *line, struct client_state *state)
 {
+    if (!strcmp(line, "/status")) {
+        show_session_status(state);
+        return 0;
+    }
     if (strcmp(line, "/help") == 0) {
         show_help();
         return 0;
