@@ -21,7 +21,7 @@
 #define MESSAGE_MAX 1000
 #define MAX_ACCOUNTS 100
 #define PASSWORD_MAX 128
-#define MAX_LOGIN_FAILURES 5
+#define MAX_AUTH_FAILURES 5
 
 struct line_reader {
   char data[LINE_MAX_BYTES + 1];
@@ -39,7 +39,7 @@ struct client {
   int fd;
   int read_closed; /* Dừng đọc khi chờ gửi nốt phản hồi rồi đóng. */
   int account_id; /* 0 nếu chưa LOGIN, ngược lại là vị trí trong mảng + 1. */
-  int login_failures;
+  int auth_failures; /* Bộ đếm thử sai chung cho LOGIN và PASSWD. */
   long long last_activity_ms;
   char nickname[NAME_MAX_BYTES + 1];
   struct line_reader input;
@@ -313,21 +313,25 @@ static int register_account(struct client *client, const char *name, const char 
   return 0;
 }
 
+static int reject_bad_credentials(struct client *client, const char *event) {
+  client->auth_failures++;
+  audit(event, client->fd, client->account_id);
+  if (queue_line(&client->output, "403 BAD CREDENTIALS") < 0) {
+    return -1;
+  }
+  if (client->auth_failures >= MAX_AUTH_FAILURES) {
+    /* Dừng đọc để vòng select() gửi nốt phản hồi trước khi đóng. */
+    leave_chat(client);
+  }
+  return 0;
+}
+
 static int login_account(struct client *client, const char *name, const char *password) {
   int id = find_account_id(name);
   if (id == 0 || strcmp(accounts[id - 1].password, password) != 0) {
-    client->login_failures++;
-    audit("LOGIN_FAILED", client->fd, 0);
-    if (queue_line(&client->output, "403 BAD CREDENTIALS") < 0) {
-      return -1;
-    }
-    if (client->login_failures >= MAX_LOGIN_FAILURES) {
-      /* Dừng đọc để vòng select() gửi nốt phản hồi trước khi đóng. */
-      leave_chat(client);
-    }
-    return 0;
+    return reject_bad_credentials(client, "LOGIN_FAILED");
   }
-  client->login_failures = 0;
+  client->auth_failures = 0;
 
   if (find_client_by_account_id(id) != NULL) {
     return queue_line(&client->output, "409 ACCOUNT ONLINE");
@@ -354,12 +358,13 @@ static int change_password(struct client *client, const char *old_password, cons
 
   struct account *account = &accounts[client->account_id - 1];
   if (strcmp(account->password, old_password) != 0) {
-    return queue_line(&client->output, "403 BAD CREDENTIALS");
+    return reject_bad_credentials(client, "PASSWORD_CHANGE_FAILED");
   }
   if (queue_line(&client->output, "100 PASSWORD CHANGED") < 0) {
     return -1;
   }
   strcpy(account->password, new_password);
+  client->auth_failures = 0;
   audit("PASSWORD_CHANGED", client->fd, client->account_id);
   return 0;
 }
