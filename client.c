@@ -3,7 +3,6 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-/* 1. Thư viện chuẩn C và thư viện hệ thống POSIX. */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -21,7 +20,6 @@
 #define OUT_CAPACITY 16384
 
 
-
 struct line_reader {
     char data[LINE_MAX_BYTES + 2];
     size_t used;
@@ -37,13 +35,13 @@ struct out_queue {
 typedef int (*line_callback)(const char *line, void *context);
 
 
+
 struct client_state {
     struct out_queue output;
     int input_done;
     int logged_in; /* Theo dõi phiên để chỉ đồng bộ khi đã xác thực. */
 };
 
-/* 4. Khai báo hàm để các phần bên dưới có thể gọi lẫn nhau. */
 int line_feed(struct line_reader *reader, const char *data, size_t length, line_callback callback,
     void *context);
 int queue_line(struct out_queue *queue, const char *line);
@@ -69,10 +67,31 @@ static void display_friend_event(const char *line);
 static int validate_message_input(const char *line);
 static int refresh_account_lists(const char *line, struct client_state *state);
 static int connect_with_timeout(int fd, const struct sockaddr_in *server);
+static void stop_client(int signo);
+static int process_stop_request(struct client_state *state);
 int main(int argc, char **argv);
 
+/* 5. Biến dùng chung của chương trình. */
 static int connect_timeout_seconds = 5;
+static volatile sig_atomic_t stopping;
 
+/* 6. Cài đặt các hàm xử lý. */
+/* Xử lý Ctrl+C tại vòng chính, không gọi hàm socket trong signal handler. */
+static int process_stop_request(struct client_state *state)
+{
+    if (!stopping || state->input_done)
+        return 0;
+    return request_disconnect(state);
+}
+
+/* Hàm nhận tín hiệu chỉ đặt cờ; vòng select sẽ xếp QUIT và dọn socket. */
+static void stop_client(int signo)
+{
+    (void)signo;
+    stopping = 1;
+}
+
+/* Kết nối không chặn, kiểm tra SO_ERROR sau select và giới hạn thời gian chờ. */
 static int connect_with_timeout(int fd, const struct sockaddr_in *server)
 {
     if (set_nonblocking(fd) < 0)
@@ -488,6 +507,14 @@ int main(int argc, char **argv)
         close(fd);
         return EXIT_FAILURE;
     }
+    struct sigaction action = {0};
+    action.sa_handler = stop_client;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGINT, &action, NULL) < 0 || sigaction(SIGTERM, &action, NULL) < 0) {
+        perror("sigaction");
+        close(fd);
+        return EXIT_FAILURE;
+    }
     fprintf(stderr, "Connected. Commands: /ping, /quit (or raw protocol lines)\n");
     struct client_state state = {0};
     struct line_reader incoming = {0};
@@ -496,6 +523,10 @@ int main(int argc, char **argv)
     int write_closed = 0;
     int status = EXIT_SUCCESS;
     while (1) {
+        if (process_stop_request(&state) < 0) {
+            status = EXIT_FAILURE;
+            break;
+        }
         fd_set reads, writes;
         FD_ZERO(&reads);
         FD_ZERO(&writes);
@@ -504,7 +535,8 @@ int main(int argc, char **argv)
             FD_SET(STDIN_FILENO, &reads);
         if (state.output.used)
             FD_SET(fd, &writes);
-        if (select(fd + 1, &reads, &writes, NULL, NULL) < 0) {
+        struct timeval timeout = {1, 0};
+        if (select(fd + 1, &reads, &writes, NULL, &timeout) < 0) {
             if (errno == EINTR)
                 continue;
             perror("select");
