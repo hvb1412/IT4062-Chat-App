@@ -17,12 +17,9 @@
 #include <time.h>
 #include <unistd.h>
 
-/* 2. Hằng số và giới hạn của chương trình. */
 #define LINE_MAX_BYTES 4096
 #define OUT_CAPACITY 16384
 
-/* 3. Các kiểu dữ liệu dùng chung. */
-/* Mỗi thông điệp có tối đa 4096 byte nội dung, kết thúc bằng CRLF (\r\n). */
 
 struct line_reader {
     char data[LINE_MAX_BYTES + 2];
@@ -78,13 +75,50 @@ static int start_shutdown_deadline(time_t *deadline);
 static int shutdown_has_expired(time_t deadline);
 static int parse_connect_timeout(const char *text, int *seconds);
 static void show_client_usage(const char *program);
+static int validate_group_overview(const char *line);
+static void display_group_event(const char *line);
+static int validate_group_input(const char *line);
+static void show_group_help(void);
 int main(int argc, char **argv);
 
-/* 5. Biến dùng chung của chương trình. */
 static int connect_timeout_seconds = 5;
 static volatile sig_atomic_t stopping;
 
-/* 6. Cài đặt các hàm xử lý. */
+
+static void show_group_help(void)
+{
+    puts("Nhom: /gcreate GROUP, /groups, /gmembers GROUP");
+}
+
+static int validate_group_input(const char *line)
+{
+    /* Kiểm tra độ dài trước khi sao chép vào các mảng cố định. */
+    if (strlen(line) > LINE_MAX_BYTES)
+        return 0;
+    return validate_group_overview(line);
+}
+
+static void display_group_event(const char *line)
+{
+    display_friend_event(line);
+}
+
+static int validate_group_overview(const char *line)
+{
+    char copy[LINE_MAX_BYTES + 1];
+    strcpy(copy, line);
+    char *save;
+    char *command = strtok_r(copy, " ", &save);
+    if (!command)
+        return 1;
+    if (!strcmp(command, "GROUPS"))
+        return !strtok_r(NULL, " ", &save);
+    if (strcmp(command, "GCREATE") && strcmp(command, "GMEMBERS"))
+        return 1;
+    char *name = strtok_r(NULL, " ", &save);
+    return name && valid_account_name(name) && !strtok_r(NULL, " ", &save);
+}
+
 /* Giải thích cách chạy bản tổng hợp và các giới hạn chờ. */
 static void show_client_usage(const char *program)
 {
@@ -357,6 +391,7 @@ static void show_help(void)
     puts("/echo TEXT       Yeu cau server phan hoi noi dung");
     puts("/quit            Gui het du lieu va thoat");
     show_account_help();
+    show_group_help();
     puts("/help            Hien thi huong dan nay");
 }
 
@@ -467,7 +502,7 @@ static int print_line(const char *line, void *context)
     if (refresh_users_after_join(line, state) < 0)
         return -1;
     if (strncmp(line, "EVENT ", 6) == 0)
-        display_friend_event(line);
+        display_group_event(line);
     else
         puts(line);
     fflush(stdout);
@@ -506,8 +541,11 @@ static int request_disconnect(struct client_state *state)
     return 0;
 }
 
+
 static int submit_input(char *line, struct client_state *state)
 {
+    if (strlen(line) > LINE_MAX_BYTES)
+        return -1;
     if (!strcmp(line, "/status")) {
         show_session_status(state);
         return 0;
@@ -523,6 +561,10 @@ static int submit_input(char *line, struct client_state *state)
     if (strcmp(line, "/echo") == 0 || strncmp(line, "/echo ", 6) == 0)
         return submit_echo(line[5] == ' ' ? line + 6 : "", state);
     normalize_command(line);
+    if (!validate_group_input(line)) {
+        fprintf(stderr, "Sai cu phap nhom: dung /help de xem huong dan\n");
+        return 0;
+    }
     if (!validate_account_input(line)) {
         fprintf(stderr, "Sai cu phap tai khoan, ten hoac mat khau\n");
         return 0;
