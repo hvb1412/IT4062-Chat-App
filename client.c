@@ -17,8 +17,10 @@
 #include <time.h>
 #include <unistd.h>
 
+/* 2. Hằng số và giới hạn của chương trình. */
 #define LINE_MAX_BYTES 4096
 #define OUT_CAPACITY 16384
+
 
 
 struct line_reader {
@@ -42,6 +44,7 @@ struct client_state {
     int logged_in; /* Theo dõi phiên để chỉ đồng bộ khi đã xác thực. */
 };
 
+/* 4. Khai báo hàm để các phần bên dưới có thể gọi lẫn nhau. */
 int line_feed(struct line_reader *reader, const char *data, size_t length, line_callback callback,
     void *context);
 int queue_line(struct out_queue *queue, const char *line);
@@ -76,6 +79,8 @@ static int shutdown_has_expired(time_t deadline);
 static int parse_connect_timeout(const char *text, int *seconds);
 static void show_client_usage(const char *program);
 static int validate_group_overview(const char *line);
+static int validate_group_invitation(const char *line);
+static int display_group_invitation(const char *line);
 static void display_group_event(const char *line);
 static int validate_group_input(const char *line);
 static void show_group_help(void);
@@ -84,10 +89,10 @@ int main(int argc, char **argv);
 static int connect_timeout_seconds = 5;
 static volatile sig_atomic_t stopping;
 
-
 static void show_group_help(void)
 {
     puts("Nhom: /gcreate GROUP, /groups, /gmembers GROUP");
+    puts("Loi moi: /ginvite GROUP NAME, /gjoin GROUP, /greject GROUP");
 }
 
 static int validate_group_input(const char *line)
@@ -95,12 +100,43 @@ static int validate_group_input(const char *line)
     /* Kiểm tra độ dài trước khi sao chép vào các mảng cố định. */
     if (strlen(line) > LINE_MAX_BYTES)
         return 0;
-    return validate_group_overview(line);
+    return validate_group_overview(line) &&
+           validate_group_invitation(line);
 }
 
 static void display_group_event(const char *line)
 {
+    if (display_group_invitation(line))
+        return;
     display_friend_event(line);
+}
+
+static int display_group_invitation(const char *line)
+{
+    if (!strncmp(line, "EVENT GROUP_INVITED ", 20) || !strncmp(line, "EVENT GROUP_JOINED ", 19)) {
+        printf("[Nhom] %s\n", line + 6);
+        return 1;
+    }
+    return 0;
+}
+
+static int validate_group_invitation(const char *line)
+{
+    char copy[LINE_MAX_BYTES + 1];
+    strcpy(copy, line);
+    char *save;
+    char *command = strtok_r(copy, " ", &save);
+    if (!command || (strcmp(command, "GINVITE") && strcmp(command, "GJOIN") && strcmp(command, "GREJECT")))
+        return 1;
+    char *name = strtok_r(NULL, " ", &save);
+    if (!name || !valid_account_name(name))
+        return 0;
+    if (!strcmp(command, "GINVITE")) {
+        char *target = strtok_r(NULL, " ", &save);
+        if (!target || !valid_account_name(target))
+            return 0;
+    }
+    return !strtok_r(NULL, " ", &save);
 }
 
 static int validate_group_overview(const char *line)
@@ -540,7 +576,6 @@ static int request_disconnect(struct client_state *state)
     state->input_done = 1;
     return 0;
 }
-
 
 static int submit_input(char *line, struct client_state *state)
 {
