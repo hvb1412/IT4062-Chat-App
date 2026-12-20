@@ -40,8 +40,8 @@ typedef int (*line_callback)(const char *line, void *context);
 struct client_state {
     struct out_queue output;
     int input_done;
-    char username[25]; /* Danh tính nhận từ phản hồi LOGIN, không lấy từ lệnh người dùng. */
-    int logged_in; /* Theo dõi phiên để chỉ đồng bộ khi đã xác thực. */
+    char username[25]; 
+    int logged_in; 
 };
 
 /* 4. Khai báo hàm để các phần bên dưới có thể gọi lẫn nhau. */
