@@ -23,6 +23,7 @@
 #define PASSWORD_MAX 128
 #define MAX_AUTH_FAILURES 5
 #define MAX_GROUPS 32
+#define MAX_GROUP_MEMBERS 16
 
 struct line_reader {
   char data[LINE_MAX_BYTES + 1];
@@ -56,6 +57,7 @@ struct chat_group {
   char name[NAME_MAX_BYTES + 1]; /* Tên rỗng đánh dấu ô chưa dùng. */
   int owner_id;
   unsigned char members[MAX_ACCOUNTS + 1]; /* members[id] bằng 1 nếu id thuộc nhóm. */
+  unsigned char invitations[MAX_ACCOUNTS + 1]; /* invitations[id] bằng 1 nếu id có lời mời. */
 };
 
 static struct client clients[MAX_CLIENTS];
@@ -601,15 +603,94 @@ static int group_size(const struct chat_group *group) {
   return count;
 }
 
-static int list_my_groups(struct client *client) {
-  char response[64];
-  for (int i = 0; i < MAX_GROUPS; i++) {
-    const struct chat_group *group = &groups[i];
-    if (!group->members[client->account_id]) {
+static void notify_group_members(const struct chat_group *group, int sender_id, const char *event) {
+  for (int id = 1; id <= account_count; id++) {
+    if (!group->members[id] || id == sender_id) {
       continue;
     }
-    const char *role = group->owner_id == client->account_id ? "OWNER" : "MEMBER";
-    snprintf(response, sizeof(response), "ITEM GROUP %s %s %d", group->name, role, group_size(group));
+    struct client *peer = find_client_by_account_id(id);
+    if (peer != NULL) {
+      (void)queue_line(&peer->output, event);
+    }
+  }
+}
+
+static int invite_group_member(struct client *client, struct chat_group *group, int target_id) {
+  if (group->owner_id != client->account_id) {
+    return queue_line(&client->output, "403 OWNER REQUIRED");
+  }
+  if (group->members[target_id]) {
+    return queue_line(&client->output, "409 ALREADY MEMBER");
+  }
+  if (group->invitations[target_id]) {
+    return queue_line(&client->output, "409 GROUP INVITATION EXISTS");
+  }
+  if (group_size(group) >= MAX_GROUP_MEMBERS) {
+    return queue_line(&client->output, "507 GROUP FULL");
+  }
+  if (queue_line(&client->output, "100 GROUP INVITED") < 0) {
+    return -1;
+  }
+
+  group->invitations[target_id] = 1;
+  struct client *peer = find_client_by_account_id(target_id);
+  if (peer != NULL) {
+    char event[sizeof("EVENT GROUP_INVITED ") + 2 * NAME_MAX_BYTES + 1];
+    snprintf(event, sizeof(event), "EVENT GROUP_INVITED %s %s",
+             group->name, accounts[client->account_id - 1].name);
+    (void)queue_line(&peer->output, event);
+  }
+  audit("GROUP_INVITED", client->fd, client->account_id);
+  return 0;
+}
+
+static int answer_group_invitation(struct client *client, struct chat_group *group, int reject) {
+  int id = client->account_id;
+  if (!group->invitations[id]) {
+    return queue_line(&client->output, "403 GROUP INVITATION REQUIRED");
+  }
+
+  if (reject) {
+    if (queue_line(&client->output, "100 GROUP REJECTED") < 0) {
+      return -1;
+    }
+    group->invitations[id] = 0;
+    audit("GROUP_REJECTED", client->fd, id);
+    return 0;
+  }
+
+  if (group_size(group) >= MAX_GROUP_MEMBERS) {
+    return queue_line(&client->output, "507 GROUP FULL");
+  }
+  char response[sizeof("100 GROUP JOINED ") + NAME_MAX_BYTES];
+  snprintf(response, sizeof(response), "100 GROUP JOINED %s", group->name);
+  if (queue_line(&client->output, response) < 0) {
+    return -1;
+  }
+
+  group->invitations[id] = 0;
+  group->members[id] = 1;
+  char event[sizeof("EVENT GROUP_JOINED ") + 2 * NAME_MAX_BYTES + 1];
+  snprintf(event, sizeof(event), "EVENT GROUP_JOINED %s %s", group->name, accounts[id - 1].name);
+  notify_group_members(group, id, event);
+  audit("GROUP_JOINED", client->fd, id);
+  return 0;
+}
+
+static int list_my_groups(struct client *client) {
+  int id = client->account_id;
+  char response[sizeof("ITEM GROUP_INVITE ") + 2 * NAME_MAX_BYTES + 1];
+  for (int i = 0; i < MAX_GROUPS; i++) {
+    const struct chat_group *group = &groups[i];
+    if (group->members[id]) {
+      const char *role = group->owner_id == id ? "OWNER" : "MEMBER";
+      snprintf(response, sizeof(response), "ITEM GROUP %s %s %d", group->name, role, group_size(group));
+    } else if (group->invitations[id]) {
+      snprintf(response, sizeof(response), "ITEM GROUP_INVITE %s %s",
+               group->name, accounts[group->owner_id - 1].name);
+    } else {
+      continue;
+    }
     if (queue_line(&client->output, response) < 0) {
       return -1;
     }
@@ -653,18 +734,30 @@ static int handle_group_command(struct client *client, char *line) {
     }
     return list_my_groups(client);
   }
-  if (name == NULL || strtok(NULL, " ") != NULL) {
+  int inviting = strcmp(command, "GINVITE") == 0;
+  char *target_name = inviting ? strtok(NULL, " ") : NULL;
+  if (name == NULL || (inviting && target_name == NULL) || strtok(NULL, " ") != NULL) {
     return queue_line(&client->output, "400 SYNTAX");
   }
   if (strcmp(command, "GCREATE") == 0) {
     return create_group(client, name);
   }
 
-  const struct chat_group *group = find_group(name);
+  struct chat_group *group = find_group(name);
   if (group == NULL) {
     return queue_line(&client->output, "404 NO GROUP");
   }
-  return list_group_members(client, group);
+  if (strcmp(command, "GMEMBERS") == 0) {
+    return list_group_members(client, group);
+  }
+  if (inviting) {
+    int target_id = find_account_id(target_name);
+    if (target_id == 0) {
+      return queue_line(&client->output, "404 NO USER");
+    }
+    return invite_group_member(client, group, target_id);
+  }
+  return answer_group_invitation(client, group, strcmp(command, "GREJECT") == 0);
 }
 
 static int queue_chat_event(struct client *sender, struct client *recipient,
@@ -901,7 +994,8 @@ static int read_client(struct client *client) {
         }
         continue;
       } else if (is_command(line, "GCREATE") || is_command(line, "GROUPS") ||
-                 is_command(line, "GMEMBERS")) {
+                 is_command(line, "GMEMBERS") || is_command(line, "GINVITE") ||
+                 is_command(line, "GJOIN") || is_command(line, "GREJECT")) {
         if (handle_group_command(client, client->input.data) < 0) {
           return -1;
         }
