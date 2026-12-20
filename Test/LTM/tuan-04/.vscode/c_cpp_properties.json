@@ -1,0 +1,18 @@
+{
+  "configurations": [
+    {
+      "name": "WSL Ubuntu - GCC",
+      "compilerPath": "/usr/bin/gcc",
+      "intelliSenseMode": "linux-gcc-x64",
+      "cStandard": "c11",
+      "cppStandard": "c++17",
+      "defines": [
+        "_POSIX_C_SOURCE=200809L"
+      ],
+      "includePath": [
+        "${workspaceFolder}/include"
+      ]
+    }
+  ],
+  "version": 4
+}

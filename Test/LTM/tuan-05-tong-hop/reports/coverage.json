@@ -1,0 +1,59 @@
+{
+  "metric": "GCC gcov executable C lines; final standalone server.c/client.c, no source exclusions",
+  "timestamp": "2026-11-15T00:29:00.225815+07:00",
+  "mode": "unit+integration",
+  "compiler": "gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0",
+  "sources": {
+    "server": {
+      "path": "/mnt/e/Hust/LTM/commit-theo-file/tuan-05-tong-hop/nguoi-a/A05-server.c",
+      "sha256": "8a940533037073065d48e5b530649b5cd390d22041748bf526f572da64f5d372"
+    },
+    "client": {
+      "path": "/mnt/e/Hust/LTM/commit-theo-file/tuan-05-tong-hop/nguoi-b/B05-client.c",
+      "sha256": "315cc0d62dfd8f067a0b16cd91ca10882a94f61d652b90c5747c456604c8d150"
+    }
+  },
+  "line": {
+    "covered": 701,
+    "total": 734,
+    "percent": 95.5
+  },
+  "function": {
+    "covered": 43,
+    "total": 43,
+    "percent": 100.0
+  },
+  "branch": {
+    "covered": 644,
+    "total": 750,
+    "percent": 85.87
+  },
+  "unit_line": {
+    "covered": 682,
+    "total": 734,
+    "percent": 92.92
+  },
+  "unit_function": {
+    "covered": 43,
+    "total": 43,
+    "percent": 100.0
+  },
+  "unit_branch": {
+    "covered": 613,
+    "total": 750,
+    "percent": 81.73
+  },
+  "files": {
+    "client.c": {
+      "covered": 247,
+      "total": 265,
+      "unit_covered": 232
+    },
+    "server.c": {
+      "covered": 454,
+      "total": 469,
+      "unit_covered": 450
+    }
+  },
+  "minimum_line_percent": 90.0
+}
