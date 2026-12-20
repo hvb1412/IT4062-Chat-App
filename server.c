@@ -22,6 +22,7 @@
 #define MAX_ACCOUNTS 100
 #define PASSWORD_MAX 128
 #define MAX_AUTH_FAILURES 5
+#define MAX_GROUPS 32
 
 struct line_reader {
   char data[LINE_MAX_BYTES + 1];
@@ -51,10 +52,17 @@ struct account {
   char password[PASSWORD_MAX + 1];
 };
 
+struct chat_group {
+  char name[NAME_MAX_BYTES + 1]; /* Tên rỗng đánh dấu ô chưa dùng. */
+  int owner_id;
+  unsigned char members[MAX_ACCOUNTS + 1]; /* members[id] bằng 1 nếu id thuộc nhóm. */
+};
+
 static struct client clients[MAX_CLIENTS];
 /* Tài khoản dùng thử tồn tại trong RAM cho tới khi server tắt. */
 static struct account accounts[MAX_ACCOUNTS];
 static int account_count;
+static struct chat_group groups[MAX_GROUPS];
 /* friend_requests[a][b] bằng 1 khi tài khoản a đã gửi lời mời cho b. */
 static unsigned char friend_requests[MAX_ACCOUNTS + 1][MAX_ACCOUNTS + 1];
 /* Khi a và b là bạn, cả friends[a][b] và friends[b][a] đều bằng 1. */
@@ -544,6 +552,121 @@ static int handle_friend_command(struct client *client, char *line) {
   return answer_friend_request(client, target_id, strcmp(command, "ACCEPT") == 0);
 }
 
+static struct chat_group *find_group(const char *name) {
+  for (int i = 0; i < MAX_GROUPS; i++) {
+    if (groups[i].name[0] != '\0' && strcmp(groups[i].name, name) == 0) {
+      return &groups[i];
+    }
+  }
+  return NULL;
+}
+
+static int create_group(struct client *client, const char *name) {
+  if (!valid_name(name)) {
+    return queue_line(&client->output, "400 INVALID GROUP NAME");
+  }
+  if (find_group(name) != NULL) {
+    return queue_line(&client->output, "409 GROUP EXISTS");
+  }
+
+  for (int i = 0; i < MAX_GROUPS; i++) {
+    struct chat_group *group = &groups[i];
+    if (group->name[0] != '\0') {
+      continue;
+    }
+
+    char response[sizeof("100 GROUP CREATED ") + NAME_MAX_BYTES];
+    snprintf(response, sizeof(response), "100 GROUP CREATED %s", name);
+    if (queue_line(&client->output, response) < 0) {
+      return -1;
+    }
+
+    memset(group, 0, sizeof(*group));
+    strcpy(group->name, name);
+    group->owner_id = client->account_id;
+    group->members[client->account_id] = 1;
+    audit("GROUP_CREATED", client->fd, client->account_id);
+    return 0;
+  }
+  return queue_line(&client->output, "507 GROUP LIMIT");
+}
+
+static int group_size(const struct chat_group *group) {
+  int count = 0;
+  for (int id = 1; id <= account_count; id++) {
+    if (group->members[id]) {
+      count++;
+    }
+  }
+  return count;
+}
+
+static int list_my_groups(struct client *client) {
+  char response[64];
+  for (int i = 0; i < MAX_GROUPS; i++) {
+    const struct chat_group *group = &groups[i];
+    if (!group->members[client->account_id]) {
+      continue;
+    }
+    const char *role = group->owner_id == client->account_id ? "OWNER" : "MEMBER";
+    snprintf(response, sizeof(response), "ITEM GROUP %s %s %d", group->name, role, group_size(group));
+    if (queue_line(&client->output, response) < 0) {
+      return -1;
+    }
+  }
+  return queue_line(&client->output, "100 END");
+}
+
+static int list_group_members(struct client *client, const struct chat_group *group) {
+  if (!group->members[client->account_id]) {
+    return queue_line(&client->output, "403 GROUP MEMBER REQUIRED");
+  }
+
+  char response[64];
+  for (int id = 1; id <= account_count; id++) {
+    if (!group->members[id]) {
+      continue;
+    }
+    const char *role = group->owner_id == id ? "OWNER" : "MEMBER";
+    const char *status = find_client_by_account_id(id) != NULL ? "ONLINE" : "OFFLINE";
+    snprintf(response, sizeof(response), "ITEM MEMBER %s %s %s", accounts[id - 1].name, role, status);
+    if (queue_line(&client->output, response) < 0) {
+      return -1;
+    }
+  }
+  return queue_line(&client->output, "100 END");
+}
+
+static int handle_group_command(struct client *client, char *line) {
+  if (has_control_character(line)) {
+    return queue_line(&client->output, "400 CONTROL CHARACTER");
+  }
+  if (client->account_id == 0) {
+    return queue_line(&client->output, "401 LOGIN REQUIRED");
+  }
+
+  char *command = strtok(line, " ");
+  char *name = strtok(NULL, " ");
+  if (strcmp(command, "GROUPS") == 0) {
+    if (name != NULL) {
+      return queue_line(&client->output, "400 SYNTAX");
+    }
+    return list_my_groups(client);
+  }
+  if (name == NULL || strtok(NULL, " ") != NULL) {
+    return queue_line(&client->output, "400 SYNTAX");
+  }
+  if (strcmp(command, "GCREATE") == 0) {
+    return create_group(client, name);
+  }
+
+  const struct chat_group *group = find_group(name);
+  if (group == NULL) {
+    return queue_line(&client->output, "404 NO GROUP");
+  }
+  return list_group_members(client, group);
+}
+
 static int queue_chat_event(struct client *sender, struct client *recipient,
                             const char *event, const char *response, const char *activity) {
   size_t previous_size = recipient->output.used;
@@ -774,6 +897,12 @@ static int read_client(struct client *client) {
         continue;
       } else if (is_command(line, "MSG") || is_command(line, "ENDCHAT")) {
         if (handle_direct_command(client, client->input.data) < 0) {
+          return -1;
+        }
+        continue;
+      } else if (is_command(line, "GCREATE") || is_command(line, "GROUPS") ||
+                 is_command(line, "GMEMBERS")) {
+        if (handle_group_command(client, client->input.data) < 0) {
           return -1;
         }
         continue;
