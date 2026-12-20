@@ -1,0 +1,11 @@
+**/build/
+/tmp/
+**/__pycache__/
+*.o
+*.log
+.env
+/lam-bai/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

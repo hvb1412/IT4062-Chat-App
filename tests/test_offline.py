@@ -8,7 +8,6 @@ import unittest
 from support import Server, befriend
 
 
-@unittest.skip("Server hiện tại chưa hỗ trợ giao tin offline")
 class OfflineTests(unittest.TestCase):
     def setUp(self):
         self.server = Server()

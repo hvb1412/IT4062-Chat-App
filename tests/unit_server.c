@@ -158,6 +158,47 @@ static void command(int index, const char *input, const char *expected) {
   }
 }
 
+static void check_offline_commands(void) {
+  command(1, "LOGOUT", "100 LOGGED OUT");
+  command(1, "INBOX", "401 LOGIN REQUIRED");
+  command(0, "ENDCHAT bobby", "409 USER OFFLINE");
+  command(0, "MSG bobby hello", "100 QUEUED 1");
+  command(0, "ACK 1", "403 MESSAGE OWNER REQUIRED");
+  command(1, "LOGIN bobby password123", "100 LOGGED IN bobby");
+  command(1, "ACK", "400 INVALID MESSAGE ID");
+  command(1, "ACK -1", "400 INVALID MESSAGE ID");
+  command(1, "ACK 999999999999999999999999999999", "400 INVALID MESSAGE ID");
+  command(1, "ACK 1 extra", "400 INVALID MESSAGE ID");
+  command(1, "FETCH extra", "400 SYNTAX");
+  command(1, "INBOX \t", "400 CONTROL CHARACTER");
+  command(1, "INBOX", "100 INBOX 1");
+
+  struct client *recipient = &clients[1];
+  recipient->output.used = OUT_CAPACITY;
+  pump_offline_messages(recipient);
+  assert(recipient->offline_cursor == 0);
+  recipient->output.used = 0;
+  pump_offline_messages(recipient);
+  const char event[] = "EVENT OFFLINE_MSG 1 alice hello\r\n";
+  assert(recipient->output.used == sizeof(event) - 1);
+  assert(memcmp(recipient->output.data, event, sizeof(event) - 1) == 0);
+  command(1, "FETCH", "100 FETCH PENDING 1");
+  assert(recipient->offline_cursor == 0);
+  pump_offline_messages(recipient);
+  assert(recipient->offline_cursor == 1);
+  command(1, "ACK 1", "100 ACK 1");
+  command(1, "ACK 1", "100 ACK 1");
+  command(1, "INBOX", "100 INBOX 0");
+
+  command(1, "LOGOUT", "100 LOGGED OUT");
+  for (int i = 0; i < OFFLINE_PER_USER; i++) {
+    command(0, "MSG bobby queued before unfriend", "100 QUEUED");
+  }
+  command(0, "MSG bobby overflow", "507 OFFLINE MAILBOX FULL");
+  command(0, "UNFRIEND bobby", "100 UNFRIENDED");
+  assert(pending_message_count(2) == 0);
+}
+
 int main(void) {
   struct line_reader reader = {0};
   assert(read_line_byte(&reader, 'x') == 0);
@@ -265,14 +306,24 @@ int main(void) {
   command(0, "GINVITE room bobby", "100");
   command(1, "GJOIN room", "100");
   command(0, "GMEMBERS room", "ITEM MEMBER bobby MEMBER ONLINE");
+  command(0, "GMSG", "400 SYNTAX");
+  command(0, "GMSG missing hello", "404 NO GROUP");
+  command(0, "GMSG room", "400 MESSAGE LENGTH");
+  command(2, "GMSG room hello", "403 GROUP MEMBER REQUIRED");
+  command(0, "GMSG room hello", "100 GROUP SENT 1");
   command(1, "GKICK room alice", "403");
   command(0, "GKICK room alice", "403");
   command(0, "GKICK room carol", "404");
   command(0, "GKICK room bobby", "100 GROUP KICKED");
   command(1, "GMEMBERS room", "403");
-  command(1, "LOGOUT", "100");
-  command(0, "MSG bobby hello", "409 USER OFFLINE");
-  command(0, "UNFRIEND bobby", "100");
+  command(1, "GLEAVE room", "403 GROUP MEMBER REQUIRED");
+  command(0, "GINVITE room bobby", "100 GROUP INVITED");
+  command(1, "GJOIN room", "100 GROUP JOINED");
+  command(0, "GLEAVE room", "100 GROUP LEFT");
+  command(1, "GROUPS", "ITEM GROUP room OWNER 1");
+  command(1, "GLEAVE room", "100 GROUP LEFT");
+  command(0, "GMEMBERS room", "404 NO GROUP");
+  check_offline_commands();
   command(0, "UNFRIEND bobby", "404");
   command(0, "ADD \t", "400 CONTROL CHARACTER");
   command(0, "MSG bobby \t", "400 CONTROL CHARACTER");

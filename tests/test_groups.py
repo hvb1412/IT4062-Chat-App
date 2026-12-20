@@ -50,7 +50,6 @@ class GroupTests(unittest.TestCase):
         self.alice.command("GMEMBERS room")
         self.assertEqual(set(self.alice.items), {"ITEM MEMBER alice OWNER ONLINE", "ITEM MEMBER bobby MEMBER ONLINE"})
 
-    @unittest.skip("Server hiện tại chưa có GLEAVE/GMSG")
     def test_group_messages_unicode_boundaries_and_isolation(self):
         self.add_bob()
         self.alice.command("GCREATE other")
@@ -73,7 +72,6 @@ class GroupTests(unittest.TestCase):
         self.assertIn("event=GROUP_MESSAGE", log)
         self.assertNotIn(text, log)
 
-    @unittest.skip("Server hiện tại chưa có GLEAVE/GMSG")
     def test_kick_leave_owner_transfer_and_slot_reuse(self):
         self.add_bob()
         self.alice.command("GINVITE room carol")
@@ -93,7 +91,6 @@ class GroupTests(unittest.TestCase):
         self.alice.command("GCREATE room")
         self.carol.command("GJOIN room", 403)
 
-    @unittest.skip("Server hiện tại chưa có GLEAVE/GMSG")
     def test_disconnect_persists_membership_without_offline_messages(self):
         self.add_bob()
         self.bob.command("LOGOUT")
@@ -133,7 +130,6 @@ class GroupTests(unittest.TestCase):
         self.alice.command("GMEMBERS missing", 404)
         self.alice.command("PING")
 
-    @unittest.skip("Server hiện tại chưa có GLEAVE/GMSG")
     def test_fragmented_group_frame(self):
         self.add_bob()
         self.alice.socket.sendall(b"GMS")
@@ -142,7 +138,6 @@ class GroupTests(unittest.TestCase):
         self.assertEqual(self.alice.line(), "100 GROUP SENT 1")
         self.assertEqual(self.bob.event("EVENT GROUP_MSG"), "EVENT GROUP_MSG room alice fragmented")
 
-    @unittest.skip("Server hiện tại chưa có GLEAVE/GMSG")
     def test_real_client_group_help_validation_and_events(self):
         self.alice.command("GCREATE room")
         self.bob.command("LOGOUT")
