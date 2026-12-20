@@ -705,6 +705,39 @@ static int kick_group_member(struct client *client, struct chat_group *group, in
   return 0;
 }
 
+static int leave_group(struct client *client, struct chat_group *group) {
+  int id = client->account_id;
+  if (!group->members[id]) {
+    return queue_line(&client->output, "403 GROUP MEMBER REQUIRED");
+  }
+  if (queue_line(&client->output, "100 GROUP LEFT") < 0) {
+    return -1;
+  }
+
+  group->members[id] = 0;
+  group->invitations[id] = 0;
+  char event[sizeof("EVENT GROUP_OWNER ") + 2 * NAME_MAX_BYTES + 1];
+  snprintf(event, sizeof(event), "EVENT GROUP_LEFT %s %s", group->name, accounts[id - 1].name);
+  notify_group_members(group, id, event);
+
+  if (group_size(group) == 0) {
+    memset(group, 0, sizeof(*group));
+  } else if (group->owner_id == id) {
+    /* Duyệt từ mã nhỏ nhất để chọn chủ mới trong số thành viên còn lại. */
+    for (int member_id = 1; member_id <= account_count; member_id++) {
+      if (group->members[member_id]) {
+        group->owner_id = member_id;
+        snprintf(event, sizeof(event), "EVENT GROUP_OWNER %s %s",
+                 group->name, accounts[member_id - 1].name);
+        notify_group_members(group, 0, event);
+        break;
+      }
+    }
+  }
+  audit("GROUP_LEFT", client->fd, id);
+  return 0;
+}
+
 static int list_my_groups(struct client *client) {
   int id = client->account_id;
   char response[sizeof("ITEM GROUP_INVITE ") + 2 * NAME_MAX_BYTES + 1];
@@ -777,6 +810,9 @@ static int handle_group_command(struct client *client, char *line) {
   }
   if (strcmp(command, "GMEMBERS") == 0) {
     return list_group_members(client, group);
+  }
+  if (strcmp(command, "GLEAVE") == 0) {
+    return leave_group(client, group);
   }
   if (needs_target) {
     int target_id = find_account_id(target_name);
@@ -1027,7 +1063,7 @@ static int read_client(struct client *client) {
       } else if (is_command(line, "GCREATE") || is_command(line, "GROUPS") ||
                  is_command(line, "GMEMBERS") || is_command(line, "GINVITE") ||
                  is_command(line, "GJOIN") || is_command(line, "GREJECT") ||
-                 is_command(line, "GKICK")) {
+                 is_command(line, "GKICK") || is_command(line, "GLEAVE")) {
         if (handle_group_command(client, client->input.data) < 0) {
           return -1;
         }
