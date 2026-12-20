@@ -3,7 +3,6 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-/* 1. Thư viện chuẩn C và thư viện hệ thống POSIX. */
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -21,7 +20,8 @@
 #define LINE_MAX_BYTES 4096
 #define OUT_CAPACITY 16384
 
-
+/* 3. Các kiểu dữ liệu dùng chung. */
+/* Mỗi thông điệp có tối đa 4096 byte nội dung, kết thúc bằng CRLF (\r\n). */
 
 struct line_reader {
     char data[LINE_MAX_BYTES + 2];
@@ -33,18 +33,18 @@ struct out_queue {
     size_t used;
 };
 
-
+/* Hàm xử lý dòng trả 0 để tiếp tục, 1 để dừng, -1 khi có lỗi.
+ * Dòng có ký tự kết thúc NUL và chỉ được sử dụng trong lúc hàm đang chạy. */
 typedef int (*line_callback)(const char *line, void *context);
 
 
 struct client_state {
     struct out_queue output;
     int input_done;
-    char username[25]; 
-    int logged_in; 
+    char username[25]; /* Danh tính nhận từ phản hồi LOGIN, không lấy từ lệnh người dùng. */
+    int logged_in; /* Theo dõi phiên để chỉ đồng bộ khi đã xác thực. */
 };
 
-/* 4. Khai báo hàm để các phần bên dưới có thể gọi lẫn nhau. */
 int line_feed(struct line_reader *reader, const char *data, size_t length, line_callback callback,
     void *context);
 int queue_line(struct out_queue *queue, const char *line);
@@ -80,7 +80,11 @@ static int parse_connect_timeout(const char *text, int *seconds);
 static void show_client_usage(const char *program);
 static int validate_group_overview(const char *line);
 static int validate_group_invitation(const char *line);
+static int validate_group_kick(const char *line);
+static int validate_group_leave(const char *line);
 static int display_group_invitation(const char *line);
+static int display_group_kick(const char *line);
+static int display_group_lifecycle(const char *line);
 static void display_group_event(const char *line);
 static int validate_group_input(const char *line);
 static void show_group_help(void);
@@ -89,10 +93,13 @@ int main(int argc, char **argv);
 static int connect_timeout_seconds = 5;
 static volatile sig_atomic_t stopping;
 
+
 static void show_group_help(void)
 {
     puts("Nhom: /gcreate GROUP, /groups, /gmembers GROUP");
     puts("Loi moi: /ginvite GROUP NAME, /gjoin GROUP, /greject GROUP");
+    puts("Chu nhom: /gkick GROUP NAME; khong duoc tu xoa minh");
+    puts("Roi nhom: /gleave GROUP; chu roi se chuyen quyen, nhom rong bi xoa");
 }
 
 static int validate_group_input(const char *line)
@@ -101,14 +108,38 @@ static int validate_group_input(const char *line)
     if (strlen(line) > LINE_MAX_BYTES)
         return 0;
     return validate_group_overview(line) &&
-           validate_group_invitation(line);
+           validate_group_invitation(line) &&
+           validate_group_kick(line) &&
+           validate_group_leave(line);
 }
 
 static void display_group_event(const char *line)
 {
     if (display_group_invitation(line))
         return;
+    if (display_group_kick(line))
+        return;
+    if (display_group_lifecycle(line))
+        return;
     display_friend_event(line);
+}
+
+static int display_group_lifecycle(const char *line)
+{
+    if (!strncmp(line, "EVENT GROUP_LEFT ", 17) || !strncmp(line, "EVENT GROUP_OWNER ", 18)) {
+        printf("[Nhom] %s\n", line + 6);
+        return 1;
+    }
+    return 0;
+}
+
+static int display_group_kick(const char *line)
+{
+    if (!strncmp(line, "EVENT GROUP_KICKED ", 19)) {
+        printf("[Nhom] %s\n", line + 6);
+        return 1;
+    }
+    return 0;
 }
 
 static int display_group_invitation(const char *line)
@@ -118,6 +149,32 @@ static int display_group_invitation(const char *line)
         return 1;
     }
     return 0;
+}
+
+static int validate_group_leave(const char *line)
+{
+    char copy[LINE_MAX_BYTES + 1];
+    strcpy(copy, line);
+    char *save;
+    char *command = strtok_r(copy, " ", &save);
+    if (!command || strcmp(command, "GLEAVE"))
+        return 1;
+    char *name = strtok_r(NULL, " ", &save);
+    return name && valid_account_name(name) && !strtok_r(NULL, " ", &save);
+}
+
+static int validate_group_kick(const char *line)
+{
+    char copy[LINE_MAX_BYTES + 1];
+    strcpy(copy, line);
+    char *save;
+    char *command = strtok_r(copy, " ", &save);
+    if (!command || strcmp(command, "GKICK"))
+        return 1;
+    char *name = strtok_r(NULL, " ", &save);
+    char *target = strtok_r(NULL, " ", &save);
+    return name && target && valid_account_name(name) && valid_account_name(target) &&
+           !strtok_r(NULL, " ", &save);
 }
 
 static int validate_group_invitation(const char *line)
@@ -625,6 +682,7 @@ static int submit_input(char *line, struct client_state *state)
     return 0;
 }
 
+/* 7. Điểm bắt đầu chương trình. */
 int main(int argc, char **argv)
 {
     unsigned short port;
