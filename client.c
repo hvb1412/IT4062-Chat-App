@@ -16,12 +16,10 @@
 #include <time.h>
 #include <unistd.h>
 
-/* 2. Hằng số và giới hạn của chương trình. */
 #define LINE_MAX_BYTES 4096
 #define OUT_CAPACITY 16384
 
-/* 3. Các kiểu dữ liệu dùng chung. */
-/* Mỗi thông điệp có tối đa 4096 byte nội dung, kết thúc bằng CRLF (\r\n). */
+
 
 struct line_reader {
     char data[LINE_MAX_BYTES + 2];
@@ -33,9 +31,9 @@ struct out_queue {
     size_t used;
 };
 
-/* Hàm xử lý dòng trả 0 để tiếp tục, 1 để dừng, -1 khi có lỗi.
- * Dòng có ký tự kết thúc NUL và chỉ được sử dụng trong lúc hàm đang chạy. */
+
 typedef int (*line_callback)(const char *line, void *context);
+
 
 
 struct client_state {
@@ -82,17 +80,80 @@ static int validate_group_overview(const char *line);
 static int validate_group_invitation(const char *line);
 static int validate_group_kick(const char *line);
 static int validate_group_leave(const char *line);
+static int validate_group_message(const char *line);
 static int display_group_invitation(const char *line);
 static int display_group_kick(const char *line);
 static int display_group_lifecycle(const char *line);
+static int display_group_message(const char *line);
 static void display_group_event(const char *line);
 static int validate_group_input(const char *line);
 static void show_group_help(void);
+static int validate_offline_input(const char *line);
+static int handle_offline_event(const char *line, struct client_state *state);
+static void show_offline_help(void);
 int main(int argc, char **argv);
 
 static int connect_timeout_seconds = 5;
 static volatile sig_atomic_t stopping;
 
+
+static int validate_offline_input(const char *line)
+{
+    char copy[LINE_MAX_BYTES + 1];
+    strcpy(copy, line);
+    char *save;
+    char *command = strtok_r(copy, " ", &save);
+    if (!command)
+        return 1;
+    if (!strcmp(command, "INBOX") || !strcmp(command, "FETCH"))
+        return !strtok_r(NULL, " ", &save);
+    if (strcmp(command, "ACK"))
+        return 1;
+    char *id = strtok_r(NULL, " ", &save);
+    if (!id || !*id || strtok_r(NULL, " ", &save))
+        return 0;
+    for (const char *p = id; *p; ++p)
+        if (*p < '0' || *p > '9')
+            return 0;
+    errno = 0;
+    unsigned long value = strtoul(id, NULL, 10);
+    return !errno && value != 0;
+}
+
+/* ACK chỉ xác nhận client đã nhận frame, không chứng minh người dùng đã đọc.
+ * Đang dừng/half-close thì không xếp ACK, để server giữ tin cho lần đăng nhập sau. */
+static int handle_offline_event(const char *line, struct client_state *state)
+{
+    if (strncmp(line, "EVENT OFFLINE_MSG ", 18))
+        return 0;
+    const char *text = line + 18;
+    const char *end_id = strchr(text, ' ');
+    if (!end_id || end_id == text)
+        return -1;
+    for (const char *p = text; p < end_id; ++p)
+        if (*p < '0' || *p > '9')
+            return -1;
+    errno = 0;
+    unsigned long id = strtoul(text, NULL, 10);
+    if (errno || !id)
+        return -1;
+    printf("[Tin cho #%lu] %s\n", id, end_id + 1);
+    if (!state->input_done) {
+        char ack[64];
+        snprintf(ack, sizeof(ack), "ACK %lu", id);
+        if (queue_line(&state->output, ack) < 0)
+            return -1;
+    }
+    return 1;
+}
+
+static void show_offline_help(void)
+{
+    puts("Tin offline: /msg NAME TEXT tu luu vao RAM neu ban be offline");
+    puts("/inbox: so tin chua ACK; /fetch: giao lai tin cho; /ack ID: xac nhan thu cong");
+    puts("Khi LOGIN, tin cho duoc giao tu dong va client tu ACK khi nhan frame.");
+    puts("Tin chua ACK co the giao lai; khoi dong lai server se mat du lieu RAM.");
+}
 
 static void show_group_help(void)
 {
@@ -100,17 +161,18 @@ static void show_group_help(void)
     puts("Loi moi: /ginvite GROUP NAME, /gjoin GROUP, /greject GROUP");
     puts("Chu nhom: /gkick GROUP NAME; khong duoc tu xoa minh");
     puts("Roi nhom: /gleave GROUP; chu roi se chuyen quyen, nhom rong bi xoa");
+    puts("Gui tin: /gmsg GROUP TEXT; 1..1000 byte, chi gui toi thanh vien online");
 }
 
 static int validate_group_input(const char *line)
 {
-    /* Kiểm tra độ dài trước khi sao chép vào các mảng cố định. */
     if (strlen(line) > LINE_MAX_BYTES)
         return 0;
     return validate_group_overview(line) &&
            validate_group_invitation(line) &&
            validate_group_kick(line) &&
-           validate_group_leave(line);
+           validate_group_leave(line) &&
+           validate_group_message(line);
 }
 
 static void display_group_event(const char *line)
@@ -121,7 +183,18 @@ static void display_group_event(const char *line)
         return;
     if (display_group_lifecycle(line))
         return;
+    if (display_group_message(line))
+        return;
     display_friend_event(line);
+}
+
+static int display_group_message(const char *line)
+{
+    if (!strncmp(line, "EVENT GROUP_MSG ", 16)) {
+        printf("[Tin nhan nhom] %s\n", line + 16);
+        return 1;
+    }
+    return 0;
 }
 
 static int display_group_lifecycle(const char *line)
@@ -149,6 +222,22 @@ static int display_group_invitation(const char *line)
         return 1;
     }
     return 0;
+}
+
+static int validate_group_message(const char *line)
+{
+    char copy[LINE_MAX_BYTES + 1];
+    strcpy(copy, line);
+    char *save;
+    char *command = strtok_r(copy, " ", &save);
+    if (!command || strcmp(command, "GMSG"))
+        return 1;
+    char *name = strtok_r(NULL, " ", &save);
+    if (!name || !valid_account_name(name))
+        return 0;
+    while (*save == ' ')
+        ++save;
+    return *save && strlen(save) <= 1000;
 }
 
 static int validate_group_leave(const char *line)
@@ -485,6 +574,7 @@ static void show_help(void)
     puts("/quit            Gui het du lieu va thoat");
     show_account_help();
     show_group_help();
+    show_offline_help();
     puts("/help            Hien thi huong dan nay");
 }
 
@@ -590,6 +680,11 @@ static int print_line(const char *line, void *context)
 {
     struct client_state *state = context;
     update_session_identity(line, state);
+    int offline_result = handle_offline_event(line, state);
+    if (offline_result != 0) {
+        fflush(stdout);
+        return offline_result < 0 ? -1 : 0;
+    }
     if (refresh_account_lists(line, state) < 0)
         return -1;
     if (refresh_users_after_join(line, state) < 0)
@@ -653,6 +748,10 @@ static int submit_input(char *line, struct client_state *state)
     if (strcmp(line, "/echo") == 0 || strncmp(line, "/echo ", 6) == 0)
         return submit_echo(line[5] == ' ' ? line + 6 : "", state);
     normalize_command(line);
+    if (!validate_offline_input(line)) {
+        fprintf(stderr, "Sai lenh offline: /inbox, /fetch hoac /ack ID\n");
+        return 0;
+    }
     if (!validate_group_input(line)) {
         fprintf(stderr, "Sai cu phap nhom: dung /help de xem huong dan\n");
         return 0;
@@ -682,7 +781,8 @@ static int submit_input(char *line, struct client_state *state)
     return 0;
 }
 
-/* 7. Điểm bắt đầu chương trình. */
+
+
 int main(int argc, char **argv)
 {
     unsigned short port;
