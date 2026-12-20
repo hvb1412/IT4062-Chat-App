@@ -677,6 +677,34 @@ static int answer_group_invitation(struct client *client, struct chat_group *gro
   return 0;
 }
 
+static int kick_group_member(struct client *client, struct chat_group *group, int target_id) {
+  if (group->owner_id != client->account_id) {
+    return queue_line(&client->output, "403 OWNER REQUIRED");
+  }
+  if (!group->members[target_id]) {
+    return queue_line(&client->output, "404 NOT GROUP MEMBER");
+  }
+  if (target_id == group->owner_id) {
+    return queue_line(&client->output, "403 OWNER MUST LEAVE");
+  }
+  if (queue_line(&client->output, "100 GROUP KICKED") < 0) {
+    return -1;
+  }
+
+  group->members[target_id] = 0;
+  group->invitations[target_id] = 0;
+  char event[sizeof("EVENT GROUP_KICKED ") + 2 * NAME_MAX_BYTES + 1];
+  snprintf(event, sizeof(event), "EVENT GROUP_KICKED %s %s", group->name, accounts[target_id - 1].name);
+
+  struct client *peer = find_client_by_account_id(target_id);
+  if (peer != NULL) {
+    (void)queue_line(&peer->output, event);
+  }
+  notify_group_members(group, client->account_id, event);
+  audit("GROUP_KICKED", client->fd, client->account_id);
+  return 0;
+}
+
 static int list_my_groups(struct client *client) {
   int id = client->account_id;
   char response[sizeof("ITEM GROUP_INVITE ") + 2 * NAME_MAX_BYTES + 1];
@@ -734,9 +762,9 @@ static int handle_group_command(struct client *client, char *line) {
     }
     return list_my_groups(client);
   }
-  int inviting = strcmp(command, "GINVITE") == 0;
-  char *target_name = inviting ? strtok(NULL, " ") : NULL;
-  if (name == NULL || (inviting && target_name == NULL) || strtok(NULL, " ") != NULL) {
+  int needs_target = strcmp(command, "GINVITE") == 0 || strcmp(command, "GKICK") == 0;
+  char *target_name = needs_target ? strtok(NULL, " ") : NULL;
+  if (name == NULL || (needs_target && target_name == NULL) || strtok(NULL, " ") != NULL) {
     return queue_line(&client->output, "400 SYNTAX");
   }
   if (strcmp(command, "GCREATE") == 0) {
@@ -750,10 +778,13 @@ static int handle_group_command(struct client *client, char *line) {
   if (strcmp(command, "GMEMBERS") == 0) {
     return list_group_members(client, group);
   }
-  if (inviting) {
+  if (needs_target) {
     int target_id = find_account_id(target_name);
     if (target_id == 0) {
       return queue_line(&client->output, "404 NO USER");
+    }
+    if (strcmp(command, "GKICK") == 0) {
+      return kick_group_member(client, group, target_id);
     }
     return invite_group_member(client, group, target_id);
   }
@@ -995,7 +1026,8 @@ static int read_client(struct client *client) {
         continue;
       } else if (is_command(line, "GCREATE") || is_command(line, "GROUPS") ||
                  is_command(line, "GMEMBERS") || is_command(line, "GINVITE") ||
-                 is_command(line, "GJOIN") || is_command(line, "GREJECT")) {
+                 is_command(line, "GJOIN") || is_command(line, "GREJECT") ||
+                 is_command(line, "GKICK")) {
         if (handle_group_command(client, client->input.data) < 0) {
           return -1;
         }
