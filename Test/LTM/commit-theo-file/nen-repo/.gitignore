@@ -1,6 +1,0 @@
-/server
-/client
-*.o
-*.log
-/build/
-.vscode/ipch/

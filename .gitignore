@@ -1,0 +1,32 @@
+# Tệp sinh ra khi biên dịch và kiểm thử.
+/server
+/client
+/build/
+/reports/
+*.o
+*.obj
+*.exe
+*.gcda
+*.gcno
+*.gcov
+*.gcov.json.gz
+__pycache__/
+*.py[cod]
+
+# Log và dữ liệu chạy thử.
+*.log
+/logs/
+/tmp/
+.env
+
+# Tài liệu và mã mẫu dùng trên máy.
+/Report/
+/Test/
+
+# Tệp tạm của trình soạn thảo và hệ điều hành.
+/.vscode/settings.json
+*.swp
+*~
+.DS_Store
+Thumbs.db
+Desktop.ini
