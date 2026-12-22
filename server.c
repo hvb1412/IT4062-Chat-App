@@ -24,6 +24,8 @@
 #define MAX_AUTH_FAILURES 5
 #define MAX_GROUPS 32
 #define MAX_GROUP_MEMBERS 16
+#define MAX_OFFLINE_MESSAGES 256
+#define OFFLINE_PER_USER 32
 
 struct line_reader {
   char data[LINE_MAX_BYTES + 1];
@@ -43,6 +45,7 @@ struct client {
   int account_id; /* 0 nếu chưa LOGIN, ngược lại là vị trí trong mảng + 1. */
   int auth_failures; /* Bộ đếm thử sai chung cho LOGIN và PASSWD. */
   long long last_activity_ms;
+  unsigned long offline_cursor; /* Mã tin cuối đã xếp gửi trong phiên này. */
   char nickname[NAME_MAX_BYTES + 1];
   struct line_reader input;
   struct out_queue output;
@@ -60,11 +63,20 @@ struct chat_group {
   unsigned char invitations[MAX_ACCOUNTS + 1]; /* invitations[id] bằng 1 nếu id có lời mời. */
 };
 
+struct offline_message {
+  unsigned long id; /* 0 nghĩa là ô trống. */
+  int sender_id;
+  int recipient_id;
+  char body[MESSAGE_MAX + 1];
+};
+
 static struct client clients[MAX_CLIENTS];
 /* Tài khoản dùng thử tồn tại trong RAM cho tới khi server tắt. */
 static struct account accounts[MAX_ACCOUNTS];
 static int account_count;
 static struct chat_group groups[MAX_GROUPS];
+static struct offline_message mailbox[MAX_OFFLINE_MESSAGES];
+static unsigned long next_offline_id = 1;
 /* friend_requests[a][b] bằng 1 khi tài khoản a đã gửi lời mời cho b. */
 static unsigned char friend_requests[MAX_ACCOUNTS + 1][MAX_ACCOUNTS + 1];
 /* Khi a và b là bạn, cả friends[a][b] và friends[b][a] đều bằng 1. */
@@ -183,6 +195,109 @@ int queue_line(struct out_queue *queue, const char *line) {
   queue->data[queue->used + length + 1] = '\n';
   queue->used += frame_size;
   return 0;
+}
+
+static int pending_message_count(int recipient_id) {
+  int count = 0;
+  for (int i = 0; i < MAX_OFFLINE_MESSAGES; i++) {
+    if (mailbox[i].id != 0 && mailbox[i].recipient_id == recipient_id) {
+      count++;
+    }
+  }
+  return count;
+}
+
+static int enqueue_offline_message(struct client *sender, int recipient_id, const char *body) {
+  if (pending_message_count(recipient_id) >= OFFLINE_PER_USER || next_offline_id == 0) {
+    return queue_line(&sender->output, "507 OFFLINE MAILBOX FULL");
+  }
+
+  for (int i = 0; i < MAX_OFFLINE_MESSAGES; i++) {
+    struct offline_message *message = &mailbox[i];
+    if (message->id != 0) {
+      continue;
+    }
+    char response[64];
+    snprintf(response, sizeof(response), "100 QUEUED %lu", next_offline_id);
+    if (queue_line(&sender->output, response) < 0) {
+      return -1;
+    }
+
+    message->id = next_offline_id++;
+    message->sender_id = sender->account_id;
+    message->recipient_id = recipient_id;
+    strcpy(message->body, body);
+    audit("OFFLINE_QUEUED", sender->fd, sender->account_id);
+    return 0;
+  }
+  return queue_line(&sender->output, "507 OFFLINE STORAGE FULL");
+}
+
+/* Gửi theo thứ tự mã tin vì các ô đã ACK có thể được dùng lại. */
+static const struct offline_message *next_pending_message(int recipient_id, unsigned long after) {
+  const struct offline_message *next = NULL;
+  for (int i = 0; i < MAX_OFFLINE_MESSAGES; i++) {
+    const struct offline_message *message = &mailbox[i];
+    if (message->recipient_id == recipient_id && message->id > after &&
+        (next == NULL || message->id < next->id)) {
+      next = message;
+    }
+  }
+  return next;
+}
+
+static void pump_offline_messages(struct client *client) {
+  if (client->account_id == 0 || client->read_closed) {
+    return;
+  }
+
+  /* Thêm tối đa 8 tin mỗi vòng. Nếu hàng đợi đầy, vòng sau sẽ thử tiếp. */
+  for (int batch = 0; batch < 8; batch++) {
+    const struct offline_message *message = next_pending_message(client->account_id, client->offline_cursor);
+    if (message == NULL) {
+      return;
+    }
+    char event[MESSAGE_MAX + NAME_MAX_BYTES + 64];
+    snprintf(event, sizeof(event), "EVENT OFFLINE_MSG %lu %s %s",
+             message->id, accounts[message->sender_id - 1].name, message->body);
+    if (queue_line(&client->output, event) < 0) {
+      return;
+    }
+    client->offline_cursor = message->id;
+    audit("OFFLINE_DELIVERY", client->fd, client->account_id);
+  }
+}
+
+static int acknowledge_offline_message(struct client *client, unsigned long id) {
+  char response[64];
+  snprintf(response, sizeof(response), "100 ACK %lu", id);
+  for (int i = 0; i < MAX_OFFLINE_MESSAGES; i++) {
+    struct offline_message *message = &mailbox[i];
+    if (message->id != id) {
+      continue;
+    }
+    if (message->recipient_id != client->account_id) {
+      return queue_line(&client->output, "403 MESSAGE OWNER REQUIRED");
+    }
+    if (queue_line(&client->output, response) < 0) {
+      return -1;
+    }
+    memset(message, 0, sizeof(*message));
+    audit("OFFLINE_ACK", client->fd, client->account_id);
+    return 0;
+  }
+  /* Trả lời lại khi client gửi ACK cho tin đã được xóa. */
+  return queue_line(&client->output, response);
+}
+
+static void purge_offline_pair(int first_id, int second_id) {
+  for (int i = 0; i < MAX_OFFLINE_MESSAGES; i++) {
+    struct offline_message *message = &mailbox[i];
+    if ((message->sender_id == first_id && message->recipient_id == second_id) ||
+        (message->sender_id == second_id && message->recipient_id == first_id)) {
+      memset(message, 0, sizeof(*message));
+    }
+  }
 }
 
 int set_nonblocking(int fd) {
@@ -353,6 +468,7 @@ static int login_account(struct client *client, const char *name, const char *pa
     return -1;
   }
   client->account_id = id;
+  client->offline_cursor = 0;
   audit("LOGIN", client->fd, id);
   notify_friends(id, "ONLINE");
   return 0;
@@ -392,6 +508,52 @@ static int has_control_character(const char *line) {
     }
   }
   return 0;
+}
+
+static unsigned long parse_message_id(const char *text) {
+  if (text == NULL) {
+    return 0;
+  }
+  for (const char *p = text; *p != '\0'; p++) {
+    if (*p < '0' || *p > '9') {
+      return 0;
+    }
+  }
+  errno = 0;
+  unsigned long id = strtoul(text, NULL, 10);
+  return errno == 0 ? id : 0;
+}
+
+static int handle_offline_command(struct client *client, char *line) {
+  if (has_control_character(line)) {
+    return queue_line(&client->output, "400 CONTROL CHARACTER");
+  }
+  if (client->account_id == 0) {
+    return queue_line(&client->output, "401 LOGIN REQUIRED");
+  }
+
+  char *command = strtok(line, " ");
+  char *argument = strtok(NULL, " ");
+  if (strcmp(command, "ACK") == 0) {
+    unsigned long id = parse_message_id(argument);
+    if (id == 0 || strtok(NULL, " ") != NULL) {
+      return queue_line(&client->output, "400 INVALID MESSAGE ID");
+    }
+    return acknowledge_offline_message(client, id);
+  }
+  if (argument != NULL) {
+    return queue_line(&client->output, "400 SYNTAX");
+  }
+
+  char response[64];
+  int count = pending_message_count(client->account_id);
+  if (strcmp(command, "FETCH") == 0) {
+    snprintf(response, sizeof(response), "100 FETCH PENDING %d", count);
+    client->offline_cursor = 0;
+  } else {
+    snprintf(response, sizeof(response), "100 INBOX %d", count);
+  }
+  return queue_line(&client->output, response);
 }
 
 static int handle_account_command(struct client *client, char *line) {
@@ -480,6 +642,7 @@ static int unfriend_account(struct client *client, int friend_id) {
 
   friends[account_id][friend_id] = 0;
   friends[friend_id][account_id] = 0;
+  purge_offline_pair(account_id, friend_id);
   audit("UNFRIENDED", client->fd, account_id);
   queue_account_event(friend_id, "UNFRIENDED", account_id);
   return 0;
@@ -603,16 +766,18 @@ static int group_size(const struct chat_group *group) {
   return count;
 }
 
-static void notify_group_members(const struct chat_group *group, int sender_id, const char *event) {
+static int notify_group_members(const struct chat_group *group, int sender_id, const char *event) {
+  int delivered = 0;
   for (int id = 1; id <= account_count; id++) {
     if (!group->members[id] || id == sender_id) {
       continue;
     }
     struct client *peer = find_client_by_account_id(id);
-    if (peer != NULL) {
-      (void)queue_line(&peer->output, event);
+    if (peer != NULL && queue_line(&peer->output, event) == 0) {
+      delivered++;
     }
   }
+  return delivered;
 }
 
 static int invite_group_member(struct client *client, struct chat_group *group, int target_id) {
@@ -779,12 +944,61 @@ static int list_group_members(struct client *client, const struct chat_group *gr
   return queue_line(&client->output, "100 END");
 }
 
+/* Tách tên đích, giữ nguyên các dấu cách bên trong nội dung. */
+static char *split_message_body(char *name) {
+  char *body = strchr(name, ' ');
+  if (body == NULL) {
+    return name + strlen(name);
+  }
+  *body = '\0';
+  body++;
+  while (*body == ' ') {
+    body++;
+  }
+  return body;
+}
+
+static int send_group_message(struct client *client, const struct chat_group *group, const char *body) {
+  int id = client->account_id;
+  if (!group->members[id]) {
+    return queue_line(&client->output, "403 GROUP MEMBER REQUIRED");
+  }
+  if (*body == '\0' || strlen(body) > MESSAGE_MAX) {
+    return queue_line(&client->output, "400 MESSAGE LENGTH");
+  }
+
+  char event[sizeof("EVENT GROUP_MSG ") + 2 * NAME_MAX_BYTES + 2 + MESSAGE_MAX];
+  snprintf(event, sizeof(event), "EVENT GROUP_MSG %s %s %s", group->name, accounts[id - 1].name, body);
+  int delivered = notify_group_members(group, id, event);
+  audit("GROUP_MESSAGE", client->fd, id);
+
+  char response[64];
+  snprintf(response, sizeof(response), "100 GROUP SENT %d", delivered);
+  return queue_line(&client->output, response);
+}
+
 static int handle_group_command(struct client *client, char *line) {
   if (has_control_character(line)) {
     return queue_line(&client->output, "400 CONTROL CHARACTER");
   }
   if (client->account_id == 0) {
     return queue_line(&client->output, "401 LOGIN REQUIRED");
+  }
+
+  if (is_command(line, "GMSG")) {
+    char *name = line + sizeof("GMSG") - 1;
+    while (*name == ' ') {
+      name++;
+    }
+    if (*name == '\0') {
+      return queue_line(&client->output, "400 SYNTAX");
+    }
+    char *body = split_message_body(name);
+    const struct chat_group *group = find_group(name);
+    if (group == NULL) {
+      return queue_line(&client->output, "404 NO GROUP");
+    }
+    return send_group_message(client, group, body);
   }
 
   char *command = strtok(line, " ");
@@ -860,18 +1074,7 @@ static int handle_direct_command(struct client *sender, char *line) {
     name++;
   }
 
-  /* Chỉ tách tên người nhận để giữ nguyên dấu cách bên trong nội dung. */
-  char *message = name;
-  while (*message != '\0' && *message != ' ') {
-    message++;
-  }
-  if (*message == ' ') {
-    *message = '\0';
-    message++;
-    while (*message == ' ') {
-      message++;
-    }
-  }
+  char *message = split_message_body(name);
   size_t length = strlen(message);
   if (*name == '\0' || (ending && length != 0) ||
       (!ending && (length == 0 || length > MESSAGE_MAX))) {
@@ -888,7 +1091,10 @@ static int handle_direct_command(struct client *sender, char *line) {
 
   struct client *recipient = find_client_by_account_id(recipient_id);
   if (recipient == NULL) {
-    return queue_line(&sender->output, "409 USER OFFLINE");
+    if (ending) {
+      return queue_line(&sender->output, "409 USER OFFLINE");
+    }
+    return enqueue_offline_message(sender, recipient_id, message);
   }
 
   const char *sender_name = accounts[sender_id - 1].name;
@@ -1060,10 +1266,16 @@ static int read_client(struct client *client) {
           return -1;
         }
         continue;
+      } else if (is_command(line, "INBOX") || is_command(line, "FETCH") || is_command(line, "ACK")) {
+        if (handle_offline_command(client, client->input.data) < 0) {
+          return -1;
+        }
+        continue;
       } else if (is_command(line, "GCREATE") || is_command(line, "GROUPS") ||
                  is_command(line, "GMEMBERS") || is_command(line, "GINVITE") ||
                  is_command(line, "GJOIN") || is_command(line, "GREJECT") ||
-                 is_command(line, "GKICK") || is_command(line, "GLEAVE")) {
+                 is_command(line, "GKICK") || is_command(line, "GLEAVE") ||
+                 is_command(line, "GMSG")) {
         if (handle_group_command(client, client->input.data) < 0) {
           return -1;
         }
@@ -1191,6 +1403,7 @@ int main(void) {
       if (client->fd < 0) {
         continue;
       }
+      pump_offline_messages(client);
       if (!client->read_closed) {
         FD_SET(client->fd, &read_fds);
       }
