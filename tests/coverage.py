@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import sys
 import hashlib
-import html
 from datetime import datetime,timedelta,timezone
 
 root=Path(__file__).resolve().parents[1]
@@ -36,7 +35,6 @@ if not args.baseline:
         subprocess.run(flags+['-D'+role.upper()+'_SOURCE="'+str(sources[role])+'"',str(root/f'tests/{name}.c')]+
                        ['-Wl,--wrap='+x for x in wrappers]+['-o',str(build/name)],check=True)
         run=subprocess.run([str(build/name)],cwd=build,text=True,capture_output=True,timeout=30)
-        (reports/(name+'.log')).write_text(run.stdout+run.stderr,encoding='utf-8')
         if run.returncode:print(run.stdout,run.stderr);raise SystemExit(run.returncode)
 
 # Các test hệ thống dùng chính binary có instrument, trong workspace tạm.
@@ -51,12 +49,9 @@ with __import__('tempfile').TemporaryDirectory() as temporary:
         if run.returncode:print(run.stdout,run.stderr);raise SystemExit(run.returncode)
 
 lines={};functions={};branches={};unit_lines={};unit_branches={};unit_functions={}
-gcov_log=[]
 for note in sorted(build.glob('*.gcno')):
     run=subprocess.run(['gcov','--json-format','--branch-probabilities','--branch-counts',str(note)],
                        cwd=build,check=True,text=True,capture_output=True)
-    gcov_log.append(run.stdout+run.stderr)
-(reports/'gcov.log').write_text('\n'.join(gcov_log),encoding='utf-8')
 for path in build.glob('*.gcov.json.gz'):
     with gzip.open(path,'rt') as stream:data=json.load(stream)
     is_unit=path.name.startswith('unit_')
@@ -95,26 +90,16 @@ result={'metric':'GCC gcov executable C lines; final standalone server.c/client.
         'unit_line':metric(unit_lines.values()),'unit_function':metric(unit_functions.values()),
         'unit_branch':metric(unit_branches.values()),
         'files':summary,'minimum_line_percent':args.minimum}
-(reports/'coverage.json').write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8')
-missing={name:sorted(number for (file,number),count in lines.items() if file==name and count==0) for name in summary}
-(reports/'uncovered.json').write_text(json.dumps(missing,indent=2)+'\n',encoding='utf-8')
 rows=['# Coverage mã C','',f"Thời điểm: {result['timestamp']}",'',
       f"Unit test riêng: **{result['unit_line']['percent']}%** ({result['unit_line']['covered']}/{result['unit_line']['total']} dòng).",
       f"Tất cả test: **{result['line']['percent']}%**; branch coverage: {result['branch']['percent']}%.",'',
       'Ngưỡng >90% áp dụng cho line coverage toàn bộ mã C, không phải branch coverage. Không loại dòng lỗi hoặc main().','',
       '| File | Unit covered | Tất cả test covered | Tổng dòng thực thi |','|---|---:|---:|---:|']
 for name,info in summary.items():rows.append(f"| {name} | {info['unit_covered']} | {info['covered']} | {info['total']} |")
-rows+=['','Xem coverage.html để đối chiếu từng dòng và coverage.json để đọc số liệu/mã SHA-256 nguồn.']
+rows += ['', '### Mã SHA-256 của mã nguồn', '']
+for name, source in result['sources'].items():
+    rows.append(f"- {name}.c: `{source['sha256']}`")
 (reports/'COVERAGE.md').write_text('\n'.join(rows)+'\n',encoding='utf-8')
-page=['<!doctype html><meta charset="utf-8"><title>C coverage</title>',
-      '<style>body{font:14px system-ui;margin:24px}pre{margin:0;padding:2px 8px;white-space:pre-wrap}.hit{background:#e5f5e8}.miss{background:#ffe2e2}.none{color:#777}h2{margin-top:32px}</style>',
-      '<h1>Coverage mã C</h1>',f"<p>Unit: {result['unit_line']['percent']}%; toàn bộ test: {result['line']['percent']}%. U = số lần chạy bởi unit test.</p>"]
-for name,source in sources.items():
-    page.append('<h2>'+html.escape(name+'.c')+'</h2>')
-    for number,text in enumerate(source.read_text(encoding='utf-8').splitlines(),1):
-        count=unit_lines.get((name+'.c',number));kind='none' if count is None else 'hit' if count else 'miss'
-        page.append(f'<pre class="{kind}">{number:4} U={str(count) if count is not None else "-":>6}  {html.escape(text)}</pre>')
-(reports/'coverage.html').write_text('\n'.join(page),encoding='utf-8')
 print(json.dumps(result,indent=2))
 if result['line']['percent']<=args.minimum:raise SystemExit('Coverage must be strictly greater than the required minimum.')
 if not args.baseline and result['unit_line']['percent']<=args.minimum:
