@@ -59,7 +59,6 @@ static void show_help(void);
 static int valid_private_input(const char *line);
 static void display_event(const char *line);
 static int refresh_users_after_join(const char *line, struct client_state *state);
-static void show_account_help(void);
 static void display_account_event(const char *line);
 static int valid_account_name(const char *name);
 static int validate_account_input(const char *line);
@@ -87,10 +86,8 @@ static int display_group_lifecycle(const char *line);
 static int display_group_message(const char *line);
 static void display_group_event(const char *line);
 static int validate_group_input(const char *line);
-static void show_group_help(void);
 static int validate_offline_input(const char *line);
 static int handle_offline_event(const char *line, struct client_state *state);
-static void show_offline_help(void);
 int main(int argc, char **argv);
 
 static int connect_timeout_seconds = 5;
@@ -145,23 +142,6 @@ static int handle_offline_event(const char *line, struct client_state *state)
             return -1;
     }
     return 1;
-}
-
-static void show_offline_help(void)
-{
-    puts("Tin offline: /msg NAME TEXT tu luu vao RAM neu ban be offline");
-    puts("/inbox: so tin chua ACK; /fetch: giao lai tin cho; /ack ID: xac nhan thu cong");
-    puts("Khi LOGIN, tin cho duoc giao tu dong va client tu ACK khi nhan frame.");
-    puts("Tin chua ACK co the giao lai; khoi dong lai server se mat du lieu RAM.");
-}
-
-static void show_group_help(void)
-{
-    puts("Nhom: /gcreate GROUP, /groups, /gmembers GROUP");
-    puts("Loi moi: /ginvite GROUP NAME, /gjoin GROUP, /greject GROUP");
-    puts("Chu nhom: /gkick GROUP NAME; khong duoc tu xoa minh");
-    puts("Roi nhom: /gleave GROUP; chu roi se chuyen quyen, nhom rong bi xoa");
-    puts("Gui tin: /gmsg GROUP TEXT; 1..1000 byte, chi gui toi thanh vien online");
 }
 
 static int validate_group_input(const char *line)
@@ -520,16 +500,6 @@ static void display_account_event(const char *line)
         display_event(line);
 }
 
-/* Giới thiệu các lệnh tài khoản mà không xóa hướng dẫn tuần 3. */
-static void show_account_help(void)
-{
-    puts("Tai khoan: /register NAME PASS, /login NAME PASS, /logout, /passwd OLD NEW");
-    puts("Ten: 3..24 ky tu a-z, 0-9, _; mat khau: 8..128 byte, khong co dau cach");
-    puts("Ket ban: /add NAME, /requests, /accept NAME, /reject NAME, /unfriend NAME");
-    puts("Danh sach: /friends; chat tai khoan: /msg NAME TEXT, /endchat NAME");
-    puts("/join va /pmsg van dung cho che do nickname tam tuan 3.");
-}
-
 /* Sau JOIN thành công, yêu cầu WHO nếu người dùng chưa yêu cầu thoát. */
 static int refresh_users_after_join(const char *line, struct client_state *state)
 {
@@ -566,16 +536,65 @@ static int valid_private_input(const char *line)
 /* Hiển thị hướng dẫn cục bộ, không gửi lệnh HELP lên server. */
 static void show_help(void)
 {
-    puts("/join NAME       Dat nickname: 3..24 ky tu a-z, 0-9 hoac _");
-    puts("/who             Xem danh sach nguoi dung online");
-    puts("/pmsg NAME TEXT  Gui rieng, noi dung 1..1000 byte");
-    puts("/ping            Kiem tra ket noi");
-    puts("/echo TEXT       Yeu cau server phan hoi noi dung");
-    puts("/quit            Gui het du lieu va thoat");
-    show_account_help();
-    show_group_help();
-    show_offline_help();
-    puts("/help            Hien thi huong dan nay");
+    static const struct {
+        const char *command;
+        const char *description;
+    } rows[] = {
+        {NULL, "KET NOI VA PHIEN"},
+        {"/help", "Xem bang lenh"},
+        {"/ping", "Kiem tra ket noi"},
+        {"/echo TEXT", "Yeu cau server tra lai noi dung"},
+        {"/status", "Xem trang thai phien"},
+        {"/quit", "Gui het du lieu va thoat"},
+        {NULL, "TAI KHOAN"},
+        {"/register NAME PASS", "Dang ky tai khoan"},
+        {"/login NAME PASS", "Dang nhap"},
+        {"/logout", "Dang xuat"},
+        {"/passwd OLD NEW", "Doi mat khau"},
+        {NULL, "BAN BE VA TIN RIENG"},
+        {"/add NAME", "Gui loi moi ket ban"},
+        {"/requests", "Xem loi moi da nhan"},
+        {"/accept NAME", "Chap nhan loi moi"},
+        {"/reject NAME", "Tu choi loi moi"},
+        {"/unfriend NAME", "Huy ket ban"},
+        {"/friends", "Xem ban be va trang thai"},
+        {"/msg NAME TEXT", "Gui tin rieng; luu cho neu ban offline"},
+        {"/endchat NAME", "Ket thuc cuoc chat rieng"},
+        {NULL, "NHOM CHAT"},
+        {"/gcreate GROUP", "Tao nhom"},
+        {"/groups", "Xem nhom cua ban"},
+        {"/gmembers GROUP", "Xem thanh vien"},
+        {"/ginvite GROUP NAME", "Chu nhom moi thanh vien"},
+        {"/gjoin GROUP", "Chap nhan loi moi vao nhom"},
+        {"/greject GROUP", "Tu choi loi moi vao nhom"},
+        {"/gkick GROUP NAME", "Chu nhom xoa thanh vien"},
+        {"/gleave GROUP", "Roi nhom; chuyen chu neu can"},
+        {"/gmsg GROUP TEXT", "Gui tin toi thanh vien online"},
+        {NULL, "TIN NHAN OFFLINE"},
+        {"/inbox", "Dem tin chua xac nhan"},
+        {"/fetch", "Yeu cau gui lai tin chua ACK"},
+        {"/ack ID", "Xac nhan tin theo ma"},
+        {NULL, "CHE DO NICKNAME TAM"},
+        {"/join NAME", "Dat nickname tam"},
+        {"/who", "Xem nickname dang online"},
+        {"/pmsg NAME TEXT", "Gui tin rieng bang nickname tam"},
+    };
+    const char *border = "+--------------------------+-------------------------------------------------+";
+    puts(border);
+    printf("| %-24s | %-47s |\n", "LENH", "CHUC NANG");
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        if (rows[i].command == NULL) {
+            puts(border);
+            printf("| %-74s |\n", rows[i].description);
+        } else {
+            printf("| %-24s | %-47s |\n", rows[i].command, rows[i].description);
+        }
+    }
+    puts(border);
+    puts("Ten: 3..24 ky tu a-z, 0-9, _. Mat khau: 8..128 byte, khong dau cach.");
+    puts("Tin nhan: 1..1000 byte. LOGIN nhan tin cho; client tu gui ACK.");
+    puts("Tin chua ACK co the gui lai. Khoi dong lai server se mat du lieu RAM.");
+    fflush(stdout);
 }
 
 /* Chuyển tên lệnh sau dấu / sang chữ hoa, giữ nguyên các tham số. */
