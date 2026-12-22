@@ -256,8 +256,9 @@ make test        # Kiểm thử đơn vị, tích hợp TCP và đo độ phủ
 make load-test   # Kiểm thử tải
 ```
 
-Kết quả biên dịch phục vụ kiểm thử nằm trong `build/`. Báo cáo độ phủ và tải
-nằm trong `reports/`.
+Kết quả biên dịch phục vụ kiểm thử nằm trong `build/`. Xem độ phủ trong
+`reports/COVERAGE.md` và kết quả từng ca tích hợp trong
+`reports/integration-test.log`. Kết quả kiểm thử tải hiện trên terminal và được lưu trong `reports/load.json`.
 
 ## 11. Tài liệu tham khảo
 

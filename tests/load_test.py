@@ -170,7 +170,7 @@ def resources(pid):
     except (OSError,StopIteration):return 0,0
 
 async def main():
-    (root/'build/load').mkdir(parents=True,exist_ok=True);(root/'reports').mkdir(exist_ok=True)
+    (root/'build/load').mkdir(parents=True,exist_ok=True)
     source=root/'server.c'
     subprocess.run(['gcc','-std=c11','-Wall','-Wextra','-Wpedantic','-Werror','-O0',str(source),
                     '-o',str(root/'build/load/server')],check=True)
@@ -203,16 +203,13 @@ async def main():
             'resources':{'initial_rss_kib':initial_rss,'peak_rss_kib':peak_rss,'final_rss_kib':final_rss,
                          'server_cpu_seconds':round(max(0,final_cpu-initial_cpu),3)},
             'results':results,'passed':all(x['passed'] for x in results)}
-    (root/'reports/load.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
-    rows=['# Kết quả kiểm thử tải','',f"Thời điểm: {report['timestamp']}",'',
-          '| Kịch bản | Thành công | Lỗi | Thông lượng/s | p95 ms | p99 ms | Đạt |',
-          '|---|---:|---:|---:|---:|---:|---|']
-    for x in results:
-        rows.append(f"| {x['name']} | {x.get('success','—')} | {x.get('errors','—')} | {x.get('throughput_per_second','—')} | {x.get('p95_ms','—')} | {x.get('p99_ms','—')} | {x['passed']} |")
-    rows+=['',f'RSS cực đại: {peak_rss} KiB. CPU server: {report["resources"]["server_cpu_seconds"]} giây.',
-           '', 'Kết quả trên localhost WSL, không suy ra năng lực production hoặc hiệu năng qua LAN/Internet.']
-    (root/'reports/LOAD.md').write_text('\n'.join(rows)+'\n',encoding='utf-8')
-    print(json.dumps(report,indent=2))
-    if not report['passed']:raise SystemExit('Load acceptance failed; see reports/load.json')
+    report_dir = root / 'reports'
+    report_dir.mkdir(exist_ok=True)
+    report_path = report_dir / 'load.json'
+    output = json.dumps(report, indent=2)
+    report_path.write_text(output + '\n', encoding='utf-8')
+    print(output)
+    if not report['passed']:
+        raise SystemExit(f'Load acceptance failed. See {report_path}.')
 
 if __name__=='__main__':asyncio.run(main())
