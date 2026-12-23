@@ -21,7 +21,7 @@ class OfflineTests(unittest.TestCase):
 
     def queued(self, body):
         response = self.alice.command("MSG bobby " + body)
-        self.assertTrue(response.startswith("100 QUEUED "), response)
+        self.assertTrue(response.startswith("200 QUEUED "), response)
         return response.split()[-1]
 
     def test_fifo_unicode_ack_and_no_secret_log(self):
@@ -32,7 +32,7 @@ class OfflineTests(unittest.TestCase):
         for message_id, body in zip(ids, bodies):
             self.assertEqual(self.bob.event("EVENT OFFLINE_MSG "), f"EVENT OFFLINE_MSG {message_id} alice {body}")
             self.bob.command("ACK " + message_id)
-        self.assertEqual(self.bob.command("INBOX"), "100 INBOX 0")
+        self.assertEqual(self.bob.command("INBOX"), "200 INBOX 0")
         self.bob.command("ACK " + ids[0])  # ACK lặp không làm lỗi phiên.
         log = (Path(self.server.temp.name) / "server.log").read_text()
         self.assertIn("event=OFFLINE_QUEUED", log)
@@ -52,7 +52,7 @@ class OfflineTests(unittest.TestCase):
         self.bob.command("ACK " + message_id)
         self.bob.command("LOGOUT")
         self.bob.command("LOGIN bobby password123")
-        self.assertEqual(self.bob.command("INBOX"), "100 INBOX 0")
+        self.assertEqual(self.bob.command("INBOX"), "200 INBOX 0")
 
     def test_actual_disconnect_before_ack_redelivers(self):
         message_id = self.queued("disconnect retry")
@@ -80,7 +80,7 @@ class OfflineTests(unittest.TestCase):
         self.assertEqual(received, ids)
         for message_id in ids:
             self.bob.command("ACK " + message_id)
-        self.assertEqual(self.bob.command("INBOX"), "100 INBOX 0")
+        self.assertEqual(self.bob.command("INBOX"), "200 INBOX 0")
         self.bob.command("LOGOUT")
         self.queued("reused slot")
 
@@ -95,21 +95,21 @@ class OfflineTests(unittest.TestCase):
                         "FETCH extra", "INBOX extra"]:
             self.bob.command(command, 400)
         self.bob.command("ACK " + message_id)
-        self.assertEqual(self.bob.command("INBOX"), "100 INBOX 0")
+        self.assertEqual(self.bob.command("INBOX"), "200 INBOX 0")
 
     def test_unfriend_purges_pending_and_denies_new_message(self):
         self.queued("revoked")
         self.alice.command("UNFRIEND bobby")
         self.alice.command("MSG bobby forbidden", 403)
         self.bob.command("LOGIN bobby password123")
-        self.assertEqual(self.bob.command("INBOX"), "100 INBOX 0")
+        self.assertEqual(self.bob.command("INBOX"), "200 INBOX 0")
         self.assertFalse(any("revoked" in value for value in self.bob.events))
 
     def test_restart_clears_ram_mailbox(self):
         self.queued("not persistent")
         self.server.restart()
         self.bob = self.server.peer("bobby")
-        self.assertEqual(self.bob.command("INBOX"), "100 INBOX 0")
+        self.assertEqual(self.bob.command("INBOX"), "200 INBOX 0")
 
     def test_real_client_automatically_acknowledges(self):
         message_id = self.queued("hello real client")
@@ -119,7 +119,7 @@ class OfflineTests(unittest.TestCase):
         try:
             process.stdin.write(b"/login bobby password123\n")
             process.stdin.flush()
-            token = f"100 ACK {message_id}".encode()
+            token = f"200 ACK {message_id}".encode()
             deadline = time.monotonic() + 4
             while token not in collected:
                 remaining = deadline - time.monotonic()
@@ -130,8 +130,8 @@ class OfflineTests(unittest.TestCase):
             self.assertIn(f"[Tin cho #{message_id}] alice hello real client".encode(), collected)
             stdout, stderr = process.communicate(b"/inbox\n/fetch\n/ack abc\n/quit\n", timeout=4)
             self.assertEqual(process.returncode, 0, stderr)
-            self.assertIn(b"100 INBOX 0", stdout)
-            self.assertIn(b"100 FETCH PENDING 0", stdout)
+            self.assertIn(b"200 INBOX 0", stdout)
+            self.assertIn(b"200 FETCH PENDING 0", stdout)
             self.assertIn(b"Sai lenh offline", stderr)
         finally:
             if process.poll() is None:

@@ -36,9 +36,9 @@ class ChatTransportTests(unittest.TestCase):
         with self.connect() as peer:
             for fragment in [b"P", b"IN", b"G\r", b"\n"]:
                 peer.sendall(fragment)
-            self.assertEqual(self.read_bytes(peer, 10), b"100 PONG\r\n")
+            self.assertEqual(self.read_bytes(peer, 10), b"200 PONG\r\n")
             peer.sendall(b"PING\r\nPING\r\nQUIT\r\nPING\r\n")
-            expected = b"100 PONG\r\n100 PONG\r\n100 BYE\r\n"
+            expected = b"200 PONG\r\n200 PONG\r\n200 BYE\r\n"
             self.assertEqual(self.read_bytes(peer, len(expected)), expected)
             self.assert_closed(peer)
 
@@ -50,7 +50,7 @@ class ChatTransportTests(unittest.TestCase):
                     peer.sendall(b"PING\r\n")
                     return self.read_bytes(peer, 10)
             with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-                self.assertEqual(list(pool.map(ping, range(16))), [b"100 PONG\r\n"] * 16)
+                self.assertEqual(list(pool.map(ping, range(16))), [b"200 PONG\r\n"] * 16)
 
     def test_invalid_frames_disconnect_only_sender(self):
         for wire in [b"PING\n", b"PI\x00NG\r\n", b"x" * 4097, b"PI\rX"]:
@@ -59,7 +59,7 @@ class ChatTransportTests(unittest.TestCase):
                 self.assert_closed(peer)
         with self.connect() as good:
             good.sendall(b"PING\r\n")
-            self.assertEqual(self.read_bytes(good, 10), b"100 PONG\r\n")
+            self.assertEqual(self.read_bytes(good, 10), b"200 PONG\r\n")
 
     def test_unknown_empty_and_maximum_line(self):
         with self.connect() as peer:
@@ -71,7 +71,7 @@ class ChatTransportTests(unittest.TestCase):
         with self.connect() as peer:
             peer.sendall(b"PING\r\n")
             peer.shutdown(socket.SHUT_WR)
-            self.assertEqual(self.read_bytes(peer, 10), b"100 PONG\r\n")
+            self.assertEqual(self.read_bytes(peer, 10), b"200 PONG\r\n")
             self.assert_closed(peer)
 
     def test_eof_mid_frame(self):
@@ -88,9 +88,9 @@ class ChatTransportTests(unittest.TestCase):
                     input=text, text=True, capture_output=True, timeout=3,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                expected = "100 PONG\n100 PONG\n"
+                expected = "200 PONG\n200 PONG\n"
                 if "/quit" in text:
-                    expected += "100 BYE\n"
+                    expected += "200 BYE\n"
                 self.assertEqual(result.stdout, expected)
 
     def test_client_receives_server_close_while_stdin_idle(self):

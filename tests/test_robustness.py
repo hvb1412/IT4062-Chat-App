@@ -85,7 +85,7 @@ class RobustnessTests(unittest.TestCase):
         try:
             process.stdin.write("/login bobby password123\n")
             process.stdin.flush()
-            wait_for(b"100 LOGGED IN bobby")
+            wait_for(b"200 LOGGED IN bobby")
             alice.command("MSG bobby actual client message")
             wait_for(b"[Tin nhan tai khoan] alice actual client message")
             stdout, stderr = process.communicate("/status\n/quit\n", timeout=4)
@@ -107,7 +107,7 @@ class RobustnessTests(unittest.TestCase):
             process.wait(timeout=4)  # Keep stdin open, as with a terminal Ctrl+C.
             stdout, stderr = process.communicate(timeout=4)
             self.assertEqual(process.returncode, 0, stderr)
-            self.assertIn(b"100 BYE", stdout)
+            self.assertIn(b"200 BYE", stdout)
         finally:
             if process.poll() is None:
                 process.kill()
