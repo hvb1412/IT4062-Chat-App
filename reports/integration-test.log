@@ -1,0 +1,51 @@
+test_friendship_permissions_and_unfriend (test_app.AccountFriendTests.test_friendship_permissions_and_unfriend) ... ok
+test_injection_and_bad_syntax (test_app.AccountFriendTests.test_injection_and_bad_syntax) ... ok
+test_presence_on_logout_and_disconnect (test_app.AccountFriendTests.test_presence_on_logout_and_disconnect) ... ok
+test_registration_login_and_password_change (test_app.AccountFriendTests.test_registration_login_and_password_change) ... ok
+test_reject_invitation (test_app.AccountFriendTests.test_reject_invitation) ... ok
+test_restart_clears_demo_accounts (test_app.AccountFriendTests.test_restart_clears_demo_accounts) ... ok
+test_bidirectional_unicode_messages (test_direct.DirectMessageTests.test_bidirectional_unicode_messages) ... ok
+test_conversation_end_and_disconnect (test_direct.DirectMessageTests.test_conversation_end_and_disconnect) ... ok
+test_endchat_with_offline_recipient_returns_409 (test_direct.DirectMessageTests.test_endchat_with_offline_recipient_returns_409) ... ok
+test_invalid_body_and_unknown_recipient (test_direct.DirectMessageTests.test_invalid_body_and_unknown_recipient) ... ok
+test_nonfriend_cannot_send_or_impersonate (test_direct.DirectMessageTests.test_nonfriend_cannot_send_or_impersonate) ... ok
+test_unfriend_revokes_private_chat (test_direct.DirectMessageTests.test_unfriend_revokes_private_chat) ... ok
+test_create_invite_accept_reject_permissions (test_groups.GroupTests.test_create_invite_accept_reject_permissions) ... ok
+test_disconnect_persists_membership_without_offline_messages (test_groups.GroupTests.test_disconnect_persists_membership_without_offline_messages) ... ok
+test_fragmented_group_frame (test_groups.GroupTests.test_fragmented_group_frame) ... ok
+test_group_messages_unicode_boundaries_and_isolation (test_groups.GroupTests.test_group_messages_unicode_boundaries_and_isolation) ... ok
+test_kick_leave_owner_transfer_and_slot_reuse (test_groups.GroupTests.test_kick_leave_owner_transfer_and_slot_reuse) ... ok
+test_member_limit_and_bad_syntax (test_groups.GroupTests.test_member_limit_and_bad_syntax) ... ok
+test_real_client_group_help_validation_and_events (test_groups.GroupTests.test_real_client_group_help_validation_and_events) ... ok
+test_client_commands_and_piped_input (test_integration.ChatTransportTests.test_client_commands_and_piped_input) ... ok
+test_client_receives_server_close_while_stdin_idle (test_integration.ChatTransportTests.test_client_receives_server_close_while_stdin_idle) ... ok
+test_eof_mid_frame (test_integration.ChatTransportTests.test_eof_mid_frame) ... ok
+test_fragmented_and_coalesced_commands (test_integration.ChatTransportTests.test_fragmented_and_coalesced_commands) ... ok
+test_half_close_drains_pending_response (test_integration.ChatTransportTests.test_half_close_drains_pending_response) ... ok
+test_invalid_arguments (test_integration.ChatTransportTests.test_invalid_arguments) ... ok
+test_invalid_frames_disconnect_only_sender (test_integration.ChatTransportTests.test_invalid_frames_disconnect_only_sender) ... ok
+test_partial_client_does_not_block_others (test_integration.ChatTransportTests.test_partial_client_does_not_block_others) ... ok
+test_unknown_empty_and_maximum_line (test_integration.ChatTransportTests.test_unknown_empty_and_maximum_line) ... ok
+test_ack_permissions_and_syntax (test_offline.OfflineTests.test_ack_permissions_and_syntax) ... ok
+test_actual_disconnect_before_ack_redelivers (test_offline.OfflineTests.test_actual_disconnect_before_ack_redelivers) ... ok
+test_fifo_unicode_ack_and_no_secret_log (test_offline.OfflineTests.test_fifo_unicode_ack_and_no_secret_log) ... ok
+test_mailbox_limit_and_backpressure_preserve_all_messages (test_offline.OfflineTests.test_mailbox_limit_and_backpressure_preserve_all_messages) ... ok
+test_real_client_automatically_acknowledges (test_offline.OfflineTests.test_real_client_automatically_acknowledges) ... ok
+test_restart_clears_ram_mailbox (test_offline.OfflineTests.test_restart_clears_ram_mailbox) ... ok
+test_unacked_message_redelivered_and_fetch (test_offline.OfflineTests.test_unacked_message_redelivered_and_fetch) ... ok
+test_unfriend_purges_pending_and_denies_new_message (test_offline.OfflineTests.test_unfriend_purges_pending_and_denies_new_message) ... ok
+test_disconnected_slots_are_reused_beyond_capacity (test_reference_patterns.ReferencePatternTests.test_disconnected_slots_are_reused_beyond_capacity) ... ok
+test_client_connection_refused_is_reported (test_robustness.RobustnessTests.test_client_connection_refused_is_reported) ... ok
+test_client_ctrl_c_exits_cleanly (test_robustness.RobustnessTests.test_client_ctrl_c_exits_cleanly) ... ok
+test_control_characters_rejected_without_command_execution (test_robustness.RobustnessTests.test_control_characters_rejected_without_command_execution) ... ok
+test_five_bad_logins_close_session (test_robustness.RobustnessTests.test_five_bad_logins_close_session) ... ok
+test_guest_idle_timeout_does_not_stop_active_peer (test_robustness.RobustnessTests.test_guest_idle_timeout_does_not_stop_active_peer) ... ok
+test_invalid_frame_is_logged_and_other_sessions_survive (test_robustness.RobustnessTests.test_invalid_frame_is_logged_and_other_sessions_survive) ... ok
+test_log_contains_events_without_secrets_or_message_content (test_robustness.RobustnessTests.test_log_contains_events_without_secrets_or_message_content) ... ok
+test_real_client_receives_messages_and_tracks_status (test_robustness.RobustnessTests.test_real_client_receives_messages_and_tracks_status) ... ok
+test_server_that_never_closes_does_not_hang_client (test_shutdown.ShutdownTests.test_server_that_never_closes_does_not_hang_client) ... ok
+
+----------------------------------------------------------------------
+Ran 46 tests in 14.958s
+
+OK
