@@ -2,7 +2,7 @@
 /server
 /client
 /build/
-/reports/
+# reports/ được commit: kết quả test, độ phủ và đo tải của mã nguồn hiện tại.
 *.o
 *.obj
 *.exe
@@ -15,6 +15,7 @@ __pycache__/
 
 # Log và dữ liệu chạy thử.
 *.log
+!/reports/integration-test.log
 /logs/
 /tmp/
 .env
