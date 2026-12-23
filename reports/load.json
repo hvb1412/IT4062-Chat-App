@@ -1,0 +1,128 @@
+{
+  "timestamp": "2026-12-23T13:50:43.211980+07:00",
+  "source_sha256": "74ca2a4694f0d42d6f99d2db8367547536b541ec031351a00e0977b7a12f6fe2",
+  "minimum_duration_per_scenario_seconds": 5,
+  "compiler_flags": "-std=c11 -Wall -Wextra -Wpedantic -Werror -O0",
+  "environment": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+  "transport": "localhost TCP; same WSL host client/server",
+  "limits": {
+    "server_max_clients": 64,
+    "max_p95_ms": 250,
+    "max_error_percent": 0
+  },
+  "resources": {
+    "initial_rss_kib": 2316,
+    "peak_rss_kib": 3356,
+    "final_rss_kib": 3356,
+    "server_cpu_seconds": 17.55
+  },
+  "results": [
+    {
+      "name": "PING/1 clients",
+      "attempted": 56514,
+      "success": 56514,
+      "errors": 0,
+      "error_percent": 0.0,
+      "seconds": 5.0004,
+      "throughput_per_second": 11301.99,
+      "p50_ms": 0.054,
+      "p95_ms": 0.227,
+      "p99_ms": 0.317,
+      "concurrent_clients": 1,
+      "passed": true
+    },
+    {
+      "name": "PING/8 clients",
+      "attempted": 201201,
+      "success": 201201,
+      "errors": 0,
+      "error_percent": 0.0,
+      "seconds": 5.0003,
+      "throughput_per_second": 40238.17,
+      "p50_ms": 0.199,
+      "p95_ms": 0.298,
+      "p99_ms": 0.576,
+      "concurrent_clients": 8,
+      "passed": true
+    },
+    {
+      "name": "PING/16 clients",
+      "attempted": 226795,
+      "success": 226795,
+      "errors": 0,
+      "error_percent": 0.0,
+      "seconds": 5.0004,
+      "throughput_per_second": 45355.69,
+      "p50_ms": 0.369,
+      "p95_ms": 0.489,
+      "p99_ms": 0.666,
+      "concurrent_clients": 16,
+      "passed": true
+    },
+    {
+      "name": "PING/32 clients",
+      "attempted": 268948,
+      "success": 268948,
+      "errors": 0,
+      "error_percent": 0.0,
+      "seconds": 5.0006,
+      "throughput_per_second": 53783.65,
+      "p50_ms": 0.517,
+      "p95_ms": 0.922,
+      "p99_ms": 1.084,
+      "concurrent_clients": 32,
+      "passed": true
+    },
+    {
+      "name": "PING/64 clients",
+      "attempted": 431044,
+      "success": 431044,
+      "errors": 0,
+      "error_percent": 0.0,
+      "seconds": 5.0012,
+      "throughput_per_second": 86188.05,
+      "p50_ms": 0.69,
+      "p95_ms": 0.985,
+      "p99_ms": 1.789,
+      "concurrent_clients": 64,
+      "passed": true
+    },
+    {
+      "name": "SLOW/one incomplete frame + 8 active clients",
+      "attempted": 194579,
+      "success": 194579,
+      "errors": 0,
+      "error_percent": 0.0,
+      "seconds": 5.0003,
+      "throughput_per_second": 38913.65,
+      "p50_ms": 0.233,
+      "p95_ms": 0.285,
+      "p99_ms": 0.515,
+      "concurrent_clients": 8,
+      "passed": true
+    },
+    {
+      "name": "CHAT/16 pairs",
+      "attempted": 236606,
+      "success": 236606,
+      "errors": 0,
+      "error_percent": 0.0,
+      "seconds": 5.0006,
+      "throughput_per_second": 47315.99,
+      "p50_ms": 0.322,
+      "p95_ms": 0.419,
+      "p99_ms": 0.66,
+      "concurrent_clients": 32,
+      "latency_metric": "Sender request to receiver event verified",
+      "passed": true
+    },
+    {
+      "name": "CAPACITY/64+1",
+      "held_clients": 64,
+      "extra_connection_rejected": true,
+      "existing_clients_healthy": true,
+      "passed": true
+    }
+  ],
+  "passed": true
+}
