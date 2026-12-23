@@ -49,8 +49,10 @@ Project được làm dựa trên kiến thức trong bài giảng và lecture n
 
 ### 3.1. Hành vi chính
 
-- Sau khi đăng nhập, client tự yêu cầu danh sách bạn bè và lời mời kết bạn. Danh
-  sách hiển thị trạng thái `ONLINE` hoặc `OFFLINE` của từng người.
+- `/friends` hiển thị danh sách bạn bè kèm trạng thái `ONLINE` hoặc `OFFLINE`,
+  `/requests` hiển thị các lời mời kết bạn đã nhận. Lời mời mới hiện thành một
+  dòng `[Loi moi ket ban] <tên>`. Sau khi đăng nhập, client tự báo các lời mời
+  gửi tới lúc mình offline theo cùng dạng đó.
 - Khi một người ngắt kết nối, bạn bè đang online nhận sự kiện `OFFLINE`. Lệnh
   `/endchat` gửi thông báo dừng cuộc trò chuyện tới người kia.
 - Chủ nhóm có thể mời hoặc xóa thành viên. Người được mời chọn chấp nhận hoặc
@@ -70,7 +72,7 @@ Project được làm dựa trên kiến thức trong bài giảng và lecture n
 | 5 | Gửi lời mời kết bạn | 1 | `/add` |
 | 6 | Chấp nhận hoặc từ chối lời mời kết bạn | 1 | `/accept`, `/reject`, `/requests` |
 | 7 | Hủy kết bạn | 1 | `/unfriend` |
-| 8 | Lấy danh sách bạn bè và trạng thái | 1 | `/friends`, tự cập nhật sau khi đăng nhập |
+| 8 | Lấy danh sách bạn bè và trạng thái | 1 | `/friends` |
 | 9 | Gửi nhận tin nhắn giữa hai người dùng | 1 | `/msg` |
 | 10 | Ngắt kết nối | 1 | `/quit`, Ctrl+C, sự kiện `OFFLINE` và `/endchat` |
 | 11 | Tạo nhóm chat | 1 | `/gcreate` |
@@ -182,11 +184,13 @@ dùng địa chỉ `127.0.0.1`.
 Client nhận thêm thời gian chờ kết nối tùy chọn từ 1–30 giây, mặc định 5 giây.
 Ví dụ `./client 127.0.0.1 8080 10` chờ tối đa 10 giây. Gõ `/help` để xem lệnh,
 `/status` để xem phiên hiện tại, và `/quit` để thoát.
+Khi chạy trong terminal, client hiện dấu nhắc `> ` ở đầu mỗi dòng nhập để phân
+biệt lệnh đã gõ với tin nhắn và phản hồi in ra.
 
 ### 7.4. Test nhanh server bằng netcat
 
-Có thể dùng netcat để gửi hai lệnh giao thức và kiểm tra phản hồi `100 PONG`
-và `100 BYE`.
+Có thể dùng netcat để gửi hai lệnh giao thức và kiểm tra phản hồi `200 PONG`
+và `200 BYE`.
 
 ```bash
 printf 'PING\r\nQUIT\r\n' | nc 127.0.0.1 8080
@@ -204,7 +208,7 @@ Mở hai client và thực hiện lần lượt các bước trong bảng.
 | 4 | `/gcreate nhom_ltm`, rồi `/ginvite nhom_ltm bobby` | `/gjoin nhom_ltm` |
 | 5 | `/gmsg nhom_ltm Chào nhóm` | Quan sát tin nhắn nhóm đến |
 | 6 | Đợi Bobby đăng xuất, rồi gõ `/msg bobby Tin gửi khi offline` | `/logout` |
-| 7 | Quan sát `100 QUEUED <id>` từ lần gửi trước | `/login bobby password123` để nhận tin và xác nhận tự động |
+| 7 | Quan sát `200 QUEUED <id>` từ lần gửi trước | `/login bobby password123` để nhận tin và xác nhận tự động |
 
 ---
 
@@ -226,14 +230,14 @@ Ví dụ `/msg bobby Chào bạn` được gửi dưới dạng `MSG bobby Chào
 | `PING`, `ECHO <nội-dung>`, `QUIT` | Kiểm tra kết nối, yêu cầu phản hồi và thoát |
 | `JOIN <nickname>`, `WHO`, `PMSG <nickname> <nội-dung>` | Chế độ chat bằng nickname tạm |
 
-- `100` báo thành công. `400`, `401`, `403`, `404` và `409` báo các lỗi như sai
+- `200` báo thành công, theo quy ước mã trạng thái của HTTP. `400`, `401`, `403`, `404` và `409` báo các lỗi như sai
   cú pháp, thiếu phiên, thiếu quyền, thiếu đối tượng hoặc xung đột trạng thái.
   `503` báo hàng đợi người nhận bị đầy. `507` báo đã chạm một giới hạn của server,
   chẳng hạn số thành viên trong nhóm hoặc số tin nhắn chờ.
-- Các dòng `ITEM` thuộc một danh sách. Server kết thúc danh sách bằng `100 END`.
+- Các dòng `ITEM` thuộc một danh sách. Server kết thúc danh sách bằng `200 END`.
 - Server gửi thông báo chủ động bằng dòng `EVENT`, chẳng hạn `EVENT DM`,
   `EVENT GROUP_MSG`, `EVENT ONLINE`, `EVENT OFFLINE` và `EVENT CHAT_ENDED`.
-- Khi lưu tin offline, server trả `100 QUEUED <id>`. Khi người nhận online,
+- Khi lưu tin offline, server trả `200 QUEUED <id>`. Khi người nhận online,
   server giao tin chờ bằng `EVENT OFFLINE_MSG <id> <người-gửi> <nội-dung>`.
   `ACK <id>` xác nhận client đã nhận thông điệp.
 

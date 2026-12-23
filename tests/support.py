@@ -22,7 +22,7 @@ class Peer:
         result, self.buffer = self.buffer.split(b"\r\n", 1)
         return result.decode("utf-8")
 
-    def command(self, text, expected=100):
+    def command(self, text, expected=200):
         self.socket.sendall(text.encode() + b"\r\n")
         self.items = []
         while True:

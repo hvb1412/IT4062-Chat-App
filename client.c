@@ -36,11 +36,20 @@ typedef int (*line_callback)(const char *line, void *context);
 
 
 
+#define SENT_MAX 64
+
+/* Loại lệnh đã gửi, dùng để ghi chú dòng "200 END" kết thúc danh sách nào. */
+enum reply_kind { REPLY_OTHER, REPLY_FRIENDS, REPLY_REQUESTS, REPLY_GROUPS, REPLY_MEMBERS, REPLY_WHO,
+                  REPLY_LOGIN_REQUESTS };
+
 struct client_state {
     struct out_queue output;
     int input_done;
     char username[25]; /* Danh tính nhận từ phản hồi LOGIN, không lấy từ lệnh người dùng. */
-    int logged_in; /* Theo dõi phiên để chỉ đồng bộ khi đã xác thực. */
+    unsigned char sent[SENT_MAX]; /* Hàng đợi vòng: server trả lời từng lệnh theo đúng thứ tự gửi. */
+    size_t sent_head, sent_count;
+    int sent_overflow; /* Gửi quá SENT_MAX lệnh chưa có trả lời thì thôi ghi chú để tránh ghi sai. */
+    size_t list_items; /* Số dòng ITEM đã nhận của danh sách hiện tại. */
 };
 
 int line_feed(struct line_reader *reader, const char *data, size_t length, line_callback callback,
@@ -65,7 +74,6 @@ static int validate_account_input(const char *line);
 static int validate_friend_input(const char *line);
 static void display_friend_event(const char *line);
 static int validate_message_input(const char *line);
-static int refresh_account_lists(const char *line, struct client_state *state);
 static int connect_with_timeout(int fd, const struct sockaddr_in *server);
 static void stop_client(int signo);
 static int process_stop_request(struct client_state *state);
@@ -88,10 +96,17 @@ static void display_group_event(const char *line);
 static int validate_group_input(const char *line);
 static int validate_offline_input(const char *line);
 static int handle_offline_event(const char *line, struct client_state *state);
+static int send_command(struct client_state *state, const char *line);
+static int queue_command(struct client_state *state, const char *line, enum reply_kind kind);
+static int request_pending_invites(const char *line, struct client_state *state);
+static const char *finish_reply(const char *line, struct client_state *state, size_t *items);
 int main(int argc, char **argv);
 
 static int connect_timeout_seconds = 5;
 static volatile sig_atomic_t stopping;
+/* Dấu nhắc "> " chỉ bật khi stdin và stdout là terminal, để script và test không bị lẫn ký tự. */
+static int prompt_enabled;
+static int prompt_visible;
 
 
 static int validate_offline_input(const char *line)
@@ -138,7 +153,7 @@ static int handle_offline_event(const char *line, struct client_state *state)
     if (!state->input_done) {
         char ack[64];
         snprintf(ack, sizeof(ack), "ACK %lu", id);
-        if (queue_line(&state->output, ack) < 0)
+        if (send_command(state, ack) < 0)
             return -1;
     }
     return 1;
@@ -326,9 +341,9 @@ static void show_session_status(const struct client_state *state)
 /* Theo dõi danh tính theo xác nhận của server. */
 static void update_session_identity(const char *line, struct client_state *state)
 {
-    if (!strncmp(line, "100 LOGGED IN ", 14))
+    if (!strncmp(line, "200 LOGGED IN ", 14))
         snprintf(state->username, sizeof(state->username), "%.24s", line + 14);
-    else if (!strcmp(line, "100 LOGGED OUT"))
+    else if (!strcmp(line, "200 LOGGED OUT"))
         state->username[0] = '\0';
 }
 
@@ -378,30 +393,6 @@ static int connect_with_timeout(int fd, const struct sockaddr_in *server)
 }
 
 /* Đồng bộ bạn bè/lời mời sau LOGIN và khi quan hệ hoặc trạng thái bạn bè thay đổi. */
-static int refresh_account_lists(const char *line, struct client_state *state)
-{
-    int login = strncmp(line, "100 LOGGED IN ", 14) == 0;
-    if (login)
-        state->logged_in = 1;
-    if (!strcmp(line, "100 LOGGED OUT"))
-        state->logged_in = 0;
-    if (!state->logged_in || state->input_done)
-        return 0;
-    if (login) {
-        if (queue_line(&state->output, "FRIENDS") < 0 ||
-            queue_line(&state->output, "REQUESTS") < 0)
-            return -1;
-    } else if (!strncmp(line, "EVENT FRIEND_", 13) ||
-               !strncmp(line, "EVENT UNFRIENDED ", 17) ||
-               !strncmp(line, "EVENT ONLINE ", 13) || !strncmp(line, "EVENT OFFLINE ", 14) ||
-               !strcmp(line, "100 ACCEPTED") || !strcmp(line, "100 REJECTED") ||
-               !strcmp(line, "100 UNFRIENDED")) {
-        if (queue_line(&state->output, "FRIENDS") < 0 ||
-            queue_line(&state->output, "REQUESTS") < 0)
-            return -1;
-    }
-    return 0;
-}
 
 /* Tách tên người nhận, giữ nội dung có dấu cách và chặn tin rỗng/quá 1000 byte. */
 static int validate_message_input(const char *line)
@@ -503,9 +494,9 @@ static void display_account_event(const char *line)
 /* Sau JOIN thành công, yêu cầu WHO nếu người dùng chưa yêu cầu thoát. */
 static int refresh_users_after_join(const char *line, struct client_state *state)
 {
-    if (strcmp(line, "100 JOINED") != 0 || state->input_done)
+    if (strcmp(line, "200 JOINED") != 0 || state->input_done)
         return 0;
-    if (queue_line(&state->output, "WHO") < 0) {
+    if (send_command(state, "WHO") < 0) {
         fprintf(stderr, "Khong du cho de lay danh sach online\n");
         return -1;
     }
@@ -695,23 +686,117 @@ int flush_queue(int fd, struct out_queue *queue)
 }
 
 /* Xử lý một dòng hoàn chỉnh từ server và in ngay ra terminal. */
+/* In dấu nhắc một lần cho mỗi dòng nhập; không in lại khi dấu nhắc đang hiện. */
+static void show_prompt(void)
+{
+    if (!prompt_enabled || prompt_visible)
+        return;
+    fputs("> ", stdout);
+    fflush(stdout);
+    prompt_visible = 1;
+}
+
+/* Xóa dấu nhắc trên dòng hiện tại để dòng từ server không dính sau "> ". */
+static void clear_prompt(void)
+{
+    if (!prompt_visible)
+        return;
+    fputs("\r\033[K", stdout);
+    fflush(stdout);
+    prompt_visible = 0;
+}
+
+/* Xếp lệnh vào hàng đợi gửi và nhớ loại lệnh để ghép với dòng trả lời tương ứng. */
+static int queue_command(struct client_state *state, const char *line, enum reply_kind kind)
+{
+    if (queue_line(&state->output, line) < 0)
+        return -1;
+    if (state->sent_count == SENT_MAX) {
+        state->sent_overflow = 1;
+        return 0;
+    }
+    state->sent[(state->sent_head + state->sent_count) % SENT_MAX] = (unsigned char)kind;
+    state->sent_count++;
+    return 0;
+}
+
+static int send_command(struct client_state *state, const char *line)
+{
+    enum reply_kind kind = REPLY_OTHER;
+    if (!strcmp(line, "FRIENDS"))
+        kind = REPLY_FRIENDS;
+    else if (!strcmp(line, "REQUESTS"))
+        kind = REPLY_REQUESTS;
+    else if (!strcmp(line, "GROUPS"))
+        kind = REPLY_GROUPS;
+    else if (!strncmp(line, "GMEMBERS ", 9))
+        kind = REPLY_MEMBERS;
+    else if (!strcmp(line, "WHO"))
+        kind = REPLY_WHO;
+    return queue_command(state, line, kind);
+}
+
+/* Server chỉ đẩy lời mời cho người đang online, nên sau khi đăng nhập hỏi lại các lời mời đang chờ.
+   Danh sách bạn bè thì chỉ hiện khi người dùng gõ /friends. */
+static int request_pending_invites(const char *line, struct client_state *state)
+{
+    if (strncmp(line, "200 LOGGED IN ", 14) || state->input_done)
+        return 0;
+    return queue_command(state, "REQUESTS", REPLY_LOGIN_REQUESTS);
+}
+
+/* Mỗi dòng không phải EVENT/ITEM là trả lời cuối của lệnh cũ nhất. Trả về tên danh sách nếu đó là "200 END". */
+static const char *finish_reply(const char *line, struct client_state *state, size_t *items)
+{
+    static const char *const names[] = {NULL, "Danh sach ban be", "Loi moi ket ban", "Danh sach nhom",
+                                        "Thanh vien nhom", "Nickname dang online", "Loi moi ket ban"};
+    if (!strncmp(line, "ITEM ", 5)) {
+        state->list_items++;
+        return NULL;
+    }
+    *items = state->list_items;
+    state->list_items = 0;
+    if (state->sent_count == 0)
+        return NULL;
+    unsigned char kind = state->sent[state->sent_head];
+    state->sent_head = (state->sent_head + 1) % SENT_MAX;
+    state->sent_count--;
+    if (state->sent_overflow || strcmp(line, "200 END"))
+        return NULL;
+    return names[kind];
+}
+
 static int print_line(const char *line, void *context)
 {
     struct client_state *state = context;
+    clear_prompt();
     update_session_identity(line, state);
     int offline_result = handle_offline_event(line, state);
     if (offline_result != 0) {
         fflush(stdout);
         return offline_result < 0 ? -1 : 0;
     }
-    if (refresh_account_lists(line, state) < 0)
-        return -1;
     if (refresh_users_after_join(line, state) < 0)
         return -1;
-    if (strncmp(line, "EVENT ", 6) == 0)
+    if (request_pending_invites(line, state) < 0)
+        return -1;
+    /* Trả lời của REQUESTS tự gửi lúc đăng nhập: in từng lời mời như thông báo, ẩn dòng 200 END. */
+    int login_invites = state->sent_count && !state->sent_overflow &&
+                        state->sent[state->sent_head] == REPLY_LOGIN_REQUESTS;
+    if (strncmp(line, "EVENT ", 6) == 0) {
         display_group_event(line);
-    else
-        puts(line);
+    } else if (login_invites && !strncmp(line, "ITEM REQUEST ", 13)) {
+        printf("[Loi moi ket ban] %s\n", line + 13);
+    } else {
+        size_t items = 0;
+        const char *list = finish_reply(line, state, &items);
+        if (login_invites && list)
+            ; /* Không in "200 END" của lệnh người dùng không gõ. */
+        else if (list)
+            printf("%s (%s: %zu)\n", line, list, items);
+        else
+            puts(line);
+    }
     fflush(stdout);
     return 0;
 }
@@ -720,7 +805,7 @@ static int print_line(const char *line, void *context)
 /* Lệnh kiểm tra kết nối chỉ xếp một frame; select sẽ gửi khi socket ghi được. */
 static int submit_ping(struct client_state *state)
 {
-    if (queue_line(&state->output, "PING") < 0) {
+    if (send_command(state, "PING") < 0) {
         fprintf(stderr, "Khong du cho de gui PING\n");
         return -1;
     }
@@ -736,13 +821,13 @@ static int submit_echo(const char *text, struct client_state *state)
         return 0; /* Lỗi nhập: người dùng có thể thử lại. */
     }
     snprintf(frame, sizeof(frame), "ECHO %s", text);
-    return queue_line(&state->output, frame);
+    return send_command(state, frame);
 }
 
 /* Chỉ dừng đọc bàn phím khi QUIT đã được xếp thành công; vẫn chờ phản hồi server. */
 static int request_disconnect(struct client_state *state)
 {
-    if (queue_line(&state->output, "QUIT") < 0)
+    if (send_command(state, "QUIT") < 0)
         return -1;
     state->input_done = 1;
     return 0;
@@ -793,7 +878,7 @@ static int submit_input(char *line, struct client_state *state)
     }
     if (*line == '\0')
         return 0;
-    if (queue_line(&state->output, line) < 0) {
+    if (send_command(state, line) < 0) {
         fprintf(stderr, "Input/output buffer limit reached\n");
         return -1;
     }
@@ -846,6 +931,7 @@ int main(int argc, char **argv)
     int write_closed = 0;
     time_t shutdown_deadline = 0;
     int status = EXIT_SUCCESS;
+    prompt_enabled = isatty(STDIN_FILENO) && isatty(STDOUT_FILENO);
     while (1) {
         if (write_closed && shutdown_has_expired(shutdown_deadline)) {
             fprintf(stderr, "Shutdown timed out\n");
@@ -856,6 +942,8 @@ int main(int argc, char **argv)
             status = EXIT_FAILURE;
             break;
         }
+        if (!state.input_done)
+            show_prompt();
         fd_set reads, writes;
         FD_ZERO(&reads);
         FD_ZERO(&writes);
@@ -882,6 +970,7 @@ int main(int argc, char **argv)
                     break;
                 }
             } else if (count == 0) {
+                clear_prompt();
                 fprintf(stderr, "Server closed connection\n");
                 if (incoming.used || state.output.used || !state.input_done)
                     status = EXIT_FAILURE;
@@ -913,6 +1002,7 @@ int main(int argc, char **argv)
             }
             for (ssize_t i = 0; i < count && !state.input_done; ++i) {
                 if (buffer[i] == '\n') {
+                    prompt_visible = 0; /* Terminal đã xuống dòng sau khi người dùng nhấn Enter. */
                     if (input_used && input[input_used - 1] == '\r')
                         --input_used;
                     input[input_used] = '\0';

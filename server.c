@@ -218,7 +218,7 @@ static int enqueue_offline_message(struct client *sender, int recipient_id, cons
       continue;
     }
     char response[64];
-    snprintf(response, sizeof(response), "100 QUEUED %lu", next_offline_id);
+    snprintf(response, sizeof(response), "200 QUEUED %lu", next_offline_id);
     if (queue_line(&sender->output, response) < 0) {
       return -1;
     }
@@ -270,7 +270,7 @@ static void pump_offline_messages(struct client *client) {
 
 static int acknowledge_offline_message(struct client *client, unsigned long id) {
   char response[64];
-  snprintf(response, sizeof(response), "100 ACK %lu", id);
+  snprintf(response, sizeof(response), "200 ACK %lu", id);
   for (int i = 0; i < MAX_OFFLINE_MESSAGES; i++) {
     struct offline_message *message = &mailbox[i];
     if (message->id != id) {
@@ -427,7 +427,7 @@ static int register_account(struct client *client, const char *name, const char 
   if (account_count == MAX_ACCOUNTS) {
     return queue_line(&client->output, "507 ACCOUNT LIMIT");
   }
-  if (queue_line(&client->output, "100 REGISTERED") < 0) {
+  if (queue_line(&client->output, "200 REGISTERED") < 0) {
     return -1;
   }
 
@@ -462,8 +462,8 @@ static int login_account(struct client *client, const char *name, const char *pa
     return queue_line(&client->output, "409 ACCOUNT ONLINE");
   }
 
-  char response[sizeof("100 LOGGED IN ") + NAME_MAX_BYTES];
-  snprintf(response, sizeof(response), "100 LOGGED IN %s", name);
+  char response[sizeof("200 LOGGED IN ") + NAME_MAX_BYTES];
+  snprintf(response, sizeof(response), "200 LOGGED IN %s", name);
   if (queue_line(&client->output, response) < 0) {
     return -1;
   }
@@ -486,7 +486,7 @@ static int change_password(struct client *client, const char *old_password, cons
   if (strcmp(account->password, old_password) != 0) {
     return reject_bad_credentials(client, "PASSWORD_CHANGE_FAILED");
   }
-  if (queue_line(&client->output, "100 PASSWORD CHANGED") < 0) {
+  if (queue_line(&client->output, "200 PASSWORD CHANGED") < 0) {
     return -1;
   }
   strcpy(account->password, new_password);
@@ -548,10 +548,10 @@ static int handle_offline_command(struct client *client, char *line) {
   char response[64];
   int count = pending_message_count(client->account_id);
   if (strcmp(command, "FETCH") == 0) {
-    snprintf(response, sizeof(response), "100 FETCH PENDING %d", count);
+    snprintf(response, sizeof(response), "200 FETCH PENDING %d", count);
     client->offline_cursor = 0;
   } else {
-    snprintf(response, sizeof(response), "100 INBOX %d", count);
+    snprintf(response, sizeof(response), "200 INBOX %d", count);
   }
   return queue_line(&client->output, response);
 }
@@ -570,7 +570,7 @@ static int handle_account_command(struct client *client, char *line) {
     if (client->account_id == 0) {
       return queue_line(&client->output, "401 LOGIN REQUIRED");
     }
-    if (queue_line(&client->output, "100 LOGGED OUT") < 0) {
+    if (queue_line(&client->output, "200 LOGGED OUT") < 0) {
       return -1;
     }
     logout_account(client);
@@ -602,7 +602,7 @@ static int add_friend_request(struct client *sender, int recipient_id) {
   if (friend_requests[sender_id][recipient_id] || friend_requests[recipient_id][sender_id]) {
     return queue_line(&sender->output, "409 INVITATION EXISTS");
   }
-  if (queue_line(&sender->output, "100 INVITED") < 0) {
+  if (queue_line(&sender->output, "200 INVITED") < 0) {
     return -1;
   }
   friend_requests[sender_id][recipient_id] = 1;
@@ -616,7 +616,7 @@ static int answer_friend_request(struct client *client, int sender_id, int accep
   if (!friend_requests[sender_id][account_id]) {
     return queue_line(&client->output, "404 NO INVITATION");
   }
-  if (queue_line(&client->output, accepted ? "100 ACCEPTED" : "100 REJECTED") < 0) {
+  if (queue_line(&client->output, accepted ? "200 ACCEPTED" : "200 REJECTED") < 0) {
     return -1;
   }
 
@@ -636,7 +636,7 @@ static int unfriend_account(struct client *client, int friend_id) {
   if (!friends[account_id][friend_id]) {
     return queue_line(&client->output, "404 NOT FRIENDS");
   }
-  if (queue_line(&client->output, "100 UNFRIENDED") < 0) {
+  if (queue_line(&client->output, "200 UNFRIENDED") < 0) {
     return -1;
   }
 
@@ -659,7 +659,7 @@ static int list_friend_requests(struct client *client) {
       return -1;
     }
   }
-  return queue_line(&client->output, "100 END");
+  return queue_line(&client->output, "200 END");
 }
 
 static int list_friends(struct client *client) {
@@ -674,7 +674,7 @@ static int list_friends(struct client *client) {
       return -1;
     }
   }
-  return queue_line(&client->output, "100 END");
+  return queue_line(&client->output, "200 END");
 }
 
 static int handle_friend_command(struct client *client, char *line) {
@@ -740,8 +740,8 @@ static int create_group(struct client *client, const char *name) {
       continue;
     }
 
-    char response[sizeof("100 GROUP CREATED ") + NAME_MAX_BYTES];
-    snprintf(response, sizeof(response), "100 GROUP CREATED %s", name);
+    char response[sizeof("200 GROUP CREATED ") + NAME_MAX_BYTES];
+    snprintf(response, sizeof(response), "200 GROUP CREATED %s", name);
     if (queue_line(&client->output, response) < 0) {
       return -1;
     }
@@ -790,10 +790,14 @@ static int invite_group_member(struct client *client, struct chat_group *group, 
   if (group->invitations[target_id]) {
     return queue_line(&client->output, "409 GROUP INVITATION EXISTS");
   }
+  /* Giống MSG: chỉ mời được người đã là bạn bè, người lạ không gửi lời mời vào nhóm được. */
+  if (!friends[client->account_id][target_id]) {
+    return queue_line(&client->output, "403 FRIEND REQUIRED");
+  }
   if (group_size(group) >= MAX_GROUP_MEMBERS) {
     return queue_line(&client->output, "507 GROUP FULL");
   }
-  if (queue_line(&client->output, "100 GROUP INVITED") < 0) {
+  if (queue_line(&client->output, "200 GROUP INVITED") < 0) {
     return -1;
   }
 
@@ -816,7 +820,7 @@ static int answer_group_invitation(struct client *client, struct chat_group *gro
   }
 
   if (reject) {
-    if (queue_line(&client->output, "100 GROUP REJECTED") < 0) {
+    if (queue_line(&client->output, "200 GROUP REJECTED") < 0) {
       return -1;
     }
     group->invitations[id] = 0;
@@ -827,8 +831,8 @@ static int answer_group_invitation(struct client *client, struct chat_group *gro
   if (group_size(group) >= MAX_GROUP_MEMBERS) {
     return queue_line(&client->output, "507 GROUP FULL");
   }
-  char response[sizeof("100 GROUP JOINED ") + NAME_MAX_BYTES];
-  snprintf(response, sizeof(response), "100 GROUP JOINED %s", group->name);
+  char response[sizeof("200 GROUP JOINED ") + NAME_MAX_BYTES];
+  snprintf(response, sizeof(response), "200 GROUP JOINED %s", group->name);
   if (queue_line(&client->output, response) < 0) {
     return -1;
   }
@@ -852,7 +856,7 @@ static int kick_group_member(struct client *client, struct chat_group *group, in
   if (target_id == group->owner_id) {
     return queue_line(&client->output, "403 OWNER MUST LEAVE");
   }
-  if (queue_line(&client->output, "100 GROUP KICKED") < 0) {
+  if (queue_line(&client->output, "200 GROUP KICKED") < 0) {
     return -1;
   }
 
@@ -875,7 +879,7 @@ static int leave_group(struct client *client, struct chat_group *group) {
   if (!group->members[id]) {
     return queue_line(&client->output, "403 GROUP MEMBER REQUIRED");
   }
-  if (queue_line(&client->output, "100 GROUP LEFT") < 0) {
+  if (queue_line(&client->output, "200 GROUP LEFT") < 0) {
     return -1;
   }
 
@@ -921,7 +925,7 @@ static int list_my_groups(struct client *client) {
       return -1;
     }
   }
-  return queue_line(&client->output, "100 END");
+  return queue_line(&client->output, "200 END");
 }
 
 static int list_group_members(struct client *client, const struct chat_group *group) {
@@ -941,7 +945,7 @@ static int list_group_members(struct client *client, const struct chat_group *gr
       return -1;
     }
   }
-  return queue_line(&client->output, "100 END");
+  return queue_line(&client->output, "200 END");
 }
 
 /* Tách tên đích, giữ nguyên các dấu cách bên trong nội dung. */
@@ -973,7 +977,7 @@ static int send_group_message(struct client *client, const struct chat_group *gr
   audit("GROUP_MESSAGE", client->fd, id);
 
   char response[64];
-  snprintf(response, sizeof(response), "100 GROUP SENT %d", delivered);
+  snprintf(response, sizeof(response), "200 GROUP SENT %d", delivered);
   return queue_line(&client->output, response);
 }
 
@@ -1101,10 +1105,10 @@ static int handle_direct_command(struct client *sender, char *line) {
   char event[sizeof("EVENT DM ") + NAME_MAX_BYTES + 1 + MESSAGE_MAX];
   if (ending) {
     snprintf(event, sizeof(event), "EVENT CHAT_ENDED %s", sender_name);
-    return queue_chat_event(sender, recipient, event, "100 CHAT ENDED", "CHAT_ENDED");
+    return queue_chat_event(sender, recipient, event, "200 CHAT ENDED", "CHAT_ENDED");
   }
   snprintf(event, sizeof(event), "EVENT DM %s %s", sender_name, message);
-  return queue_chat_event(sender, recipient, event, "100 SENT", "DIRECT_MESSAGE");
+  return queue_chat_event(sender, recipient, event, "200 SENT", "DIRECT_MESSAGE");
 }
 
 static int join_client(struct client *client, const char *name) {
@@ -1116,7 +1120,7 @@ static int join_client(struct client *client, const char *name) {
     return queue_line(&client->output, "409 NAME IN USE");
   }
 
-  if (queue_line(&client->output, "100 JOINED") < 0) {
+  if (queue_line(&client->output, "200 JOINED") < 0) {
     return -1;
   }
 
@@ -1139,7 +1143,7 @@ static int list_joined_clients(struct client *requester) {
     }
   }
 
-  return queue_line(&requester->output, "100 END");
+  return queue_line(&requester->output, "200 END");
 }
 
 static int send_private_message(struct client *sender, char *args) {
@@ -1163,7 +1167,7 @@ static int send_private_message(struct client *sender, char *args) {
 
   char event[LINE_MAX_BYTES + 1];
   snprintf(event, sizeof(event), "EVENT PMSG %s %s", sender->nickname, message);
-  return queue_chat_event(sender, recipient, event, "100 SENT", "PRIVATE_MESSAGE");
+  return queue_chat_event(sender, recipient, event, "200 SENT", "PRIVATE_MESSAGE");
 }
 
 static void leave_chat(struct client *client) {
@@ -1224,7 +1228,7 @@ static int read_client(struct client *client) {
     if (result == 1) {
       const char *line = client->input.data;
       if (strcmp(line, "QUIT") == 0) {
-        if (queue_line(&client->output, "100 BYE") < 0) {
+        if (queue_line(&client->output, "200 BYE") < 0) {
           return -1;
         }
         leave_chat(client);
@@ -1240,7 +1244,7 @@ static int read_client(struct client *client) {
 
       const char *response = "400 UNKNOWN COMMAND";
       if (strcmp(line, "PING") == 0) {
-        response = "100 PONG";
+        response = "200 PONG";
       } else if (strncmp(line, "ECHO ", 5) == 0) {
         response = line + 5;
       } else if (strcmp(line, "JOIN") == 0) {

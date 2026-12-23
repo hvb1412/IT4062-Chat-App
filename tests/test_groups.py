@@ -5,7 +5,7 @@ import select
 import subprocess
 import time
 import unittest
-from support import Server
+from support import Server, befriend
 
 
 class GroupTests(unittest.TestCase):
@@ -14,6 +14,9 @@ class GroupTests(unittest.TestCase):
         self.alice = self.server.peer("alice")
         self.bob = self.server.peer("bobby")
         self.carol = self.server.peer("carol")
+        befriend(self.alice, self.bob, "alice", "bobby")
+        befriend(self.alice, self.carol, "alice", "carol")
+        befriend(self.bob, self.carol, "bobby", "carol")
 
     def tearDown(self):
         self.server.close()
@@ -35,6 +38,10 @@ class GroupTests(unittest.TestCase):
         self.bob.command("GMEMBERS room", 403)
         self.bob.command("GINVITE room carol", 403)
         self.alice.command("GINVITE room alice", 409)
+        stranger = self.server.peer("dave")
+        self.assertEqual(self.alice.command("GINVITE room dave", 403), "403 FRIEND REQUIRED")
+        stranger.command("GROUPS")
+        self.assertEqual(stranger.items, [])
         self.alice.command("GINVITE room bobby")
         self.alice.command("GINVITE room bobby", 409)
         self.bob.command("GROUPS")
@@ -96,7 +103,7 @@ class GroupTests(unittest.TestCase):
         self.bob.command("LOGOUT")
         self.alice.command("GMEMBERS room")
         self.assertIn("ITEM MEMBER bobby MEMBER OFFLINE", self.alice.items)
-        self.assertEqual(self.alice.command("GMSG room OFFLINE_BODY"), "100 GROUP SENT 0")
+        self.assertEqual(self.alice.command("GMSG room OFFLINE_BODY"), "200 GROUP SENT 0")
         self.bob.command("LOGIN bobby password123")
         self.bob.command("GROUPS")
         self.assertEqual(self.bob.items, ["ITEM GROUP room MEMBER 2"])
@@ -119,6 +126,7 @@ class GroupTests(unittest.TestCase):
         self.add_bob()
         for index in range(14):
             peer = self.server.peer(f"user{index:02}")
+            befriend(self.alice, peer, "alice", f"user{index:02}")
             self.alice.command(f"GINVITE room user{index:02}")
             peer.command("GJOIN room")
         self.alice.command("GINVITE room carol", 507)
@@ -135,7 +143,7 @@ class GroupTests(unittest.TestCase):
         self.alice.socket.sendall(b"GMS")
         self.alice.socket.sendall(b"G room fragmented\r")
         self.alice.socket.sendall(b"\n")
-        self.assertEqual(self.alice.line(), "100 GROUP SENT 1")
+        self.assertEqual(self.alice.line(), "200 GROUP SENT 1")
         self.assertEqual(self.bob.event("EVENT GROUP_MSG"), "EVENT GROUP_MSG room alice fragmented")
 
     def test_real_client_group_help_validation_and_events(self):
@@ -155,18 +163,18 @@ class GroupTests(unittest.TestCase):
         try:
             process.stdin.write(b"/help\n/login bobby password123\n")
             process.stdin.flush()
-            wait_for(b"100 LOGGED IN bobby")
+            wait_for(b"200 LOGGED IN bobby")
             self.alice.command("GINVITE room bobby")
             wait_for(b"[Nhom] GROUP_INVITED room alice")
             process.stdin.write(b"/gjoin room\n")
             process.stdin.flush()
-            wait_for(b"100 GROUP JOINED room")
+            wait_for(b"200 GROUP JOINED room")
             self.alice.command("GMSG room hello client")
             wait_for(b"[Tin nhan nhom] room alice hello client")
             stdout, stderr = process.communicate(b"/gmsg room\n/gmsg room reply\n/gleave room\n/quit\n", timeout=4)
             self.assertEqual(process.returncode, 0, stderr)
             self.assertIn(b"Sai cu phap nhom", stderr)
-            self.assertIn(b"100 GROUP SENT", stdout)
+            self.assertIn(b"200 GROUP SENT", stdout)
             self.assertIn(b"/gcreate", collected)
             self.assertEqual(self.alice.event("EVENT GROUP_MSG room bobby"), "EVENT GROUP_MSG room bobby reply")
         finally:

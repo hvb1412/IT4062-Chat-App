@@ -121,9 +121,9 @@ static void check_server_loop(void) {
     assert(server_entry() == expected);
     clock_error = 0;
     if (scenario == normal) {
-      char reply[sizeof("100 PONG\r\n100 BYE\r\n") - 1];
+      char reply[sizeof("200 PONG\r\n200 BYE\r\n") - 1];
       assert(recv(pair[1], reply, sizeof(reply), MSG_WAITALL) == sizeof(reply));
-      assert(memcmp(reply, "100 PONG\r\n100 BYE\r\n", sizeof(reply)) == 0);
+      assert(memcmp(reply, "200 PONG\r\n200 BYE\r\n", sizeof(reply)) == 0);
     }
     if (accepted_fd >= 0) close(accepted_fd);
     if (pair[1] >= 0) close(pair[1]);
@@ -159,19 +159,19 @@ static void command(int index, const char *input, const char *expected) {
 }
 
 static void check_offline_commands(void) {
-  command(1, "LOGOUT", "100 LOGGED OUT");
+  command(1, "LOGOUT", "200 LOGGED OUT");
   command(1, "INBOX", "401 LOGIN REQUIRED");
   command(0, "ENDCHAT bobby", "409 USER OFFLINE");
-  command(0, "MSG bobby hello", "100 QUEUED 1");
+  command(0, "MSG bobby hello", "200 QUEUED 1");
   command(0, "ACK 1", "403 MESSAGE OWNER REQUIRED");
-  command(1, "LOGIN bobby password123", "100 LOGGED IN bobby");
+  command(1, "LOGIN bobby password123", "200 LOGGED IN bobby");
   command(1, "ACK", "400 INVALID MESSAGE ID");
   command(1, "ACK -1", "400 INVALID MESSAGE ID");
   command(1, "ACK 999999999999999999999999999999", "400 INVALID MESSAGE ID");
   command(1, "ACK 1 extra", "400 INVALID MESSAGE ID");
   command(1, "FETCH extra", "400 SYNTAX");
   command(1, "INBOX \t", "400 CONTROL CHARACTER");
-  command(1, "INBOX", "100 INBOX 1");
+  command(1, "INBOX", "200 INBOX 1");
 
   struct client *recipient = &clients[1];
   recipient->output.used = OUT_CAPACITY;
@@ -182,20 +182,20 @@ static void check_offline_commands(void) {
   const char event[] = "EVENT OFFLINE_MSG 1 alice hello\r\n";
   assert(recipient->output.used == sizeof(event) - 1);
   assert(memcmp(recipient->output.data, event, sizeof(event) - 1) == 0);
-  command(1, "FETCH", "100 FETCH PENDING 1");
+  command(1, "FETCH", "200 FETCH PENDING 1");
   assert(recipient->offline_cursor == 0);
   pump_offline_messages(recipient);
   assert(recipient->offline_cursor == 1);
-  command(1, "ACK 1", "100 ACK 1");
-  command(1, "ACK 1", "100 ACK 1");
-  command(1, "INBOX", "100 INBOX 0");
+  command(1, "ACK 1", "200 ACK 1");
+  command(1, "ACK 1", "200 ACK 1");
+  command(1, "INBOX", "200 INBOX 0");
 
-  command(1, "LOGOUT", "100 LOGGED OUT");
+  command(1, "LOGOUT", "200 LOGGED OUT");
   for (int i = 0; i < OFFLINE_PER_USER; i++) {
-    command(0, "MSG bobby queued before unfriend", "100 QUEUED");
+    command(0, "MSG bobby queued before unfriend", "200 QUEUED");
   }
   command(0, "MSG bobby overflow", "507 OFFLINE MAILBOX FULL");
-  command(0, "UNFRIEND bobby", "100 UNFRIENDED");
+  command(0, "UNFRIEND bobby", "200 UNFRIENDED");
   assert(pending_message_count(2) == 0);
 }
 
@@ -236,19 +236,19 @@ int main(void) {
   }
   log_file = tmpfile();
   assert(log_file);
-  command(0, "PING", "100 PONG");
+  command(0, "PING", "200 PONG");
   command(0, "ECHO hello", "hello");
   command(0, "WHO", "401 JOIN REQUIRED");
   command(0, "JOIN", "400");
   command(0, "JOIN BAD!", "400");
-  command(0, "JOIN alice", "100 JOINED");
+  command(0, "JOIN alice", "200 JOINED");
   command(1, "JOIN alice", "409");
-  command(1, "JOIN bobby", "100 JOINED");
+  command(1, "JOIN bobby", "200 JOINED");
   command(0, "WHO", "ITEM USER bobby");
   command(0, "PMSG", "400");
   command(0, "PMSG bobby", "400");
   command(0, "PMSG unknown hello", "404");
-  command(0, "PMSG bobby hello", "100 SENT");
+  command(0, "PMSG bobby hello", "200 SENT");
   command(0, "FRIENDS", "401");
   command(0, "MSG bobby hello", "401");
   command(0, "GCREATE room", "401");
@@ -257,39 +257,39 @@ int main(void) {
   command(0, "LOGOUT", "401");
   command(0, "REGISTER bad! password123", "400");
   command(0, "REGISTER alice short", "400");
-  command(0, "REGISTER alice password123", "100 REGISTERED");
+  command(0, "REGISTER alice password123", "200 REGISTERED");
   command(0, "REGISTER alice password123", "409");
   command(0, "LOGIN alice wrongpass", "403");
-  command(0, "LOGIN alice password123", "100 LOGGED IN alice");
+  command(0, "LOGIN alice password123", "200 LOGGED IN alice");
   command(0, "LOGIN alice password123", "409");
   command(1, "LOGIN alice password123", "409");
   command(0, "PASSWD password123 short", "400");
-  command(0, "PASSWD password123 password456", "100 PASSWORD CHANGED");
-  command(1, "REGISTER bobby password123", "100");
-  command(1, "LOGIN bobby password123", "100");
-  command(2, "REGISTER carol password123", "100");
-  command(2, "LOGIN carol password123", "100");
+  command(0, "PASSWD password123 password456", "200 PASSWORD CHANGED");
+  command(1, "REGISTER bobby password123", "200");
+  command(1, "LOGIN bobby password123", "200");
+  command(2, "REGISTER carol password123", "200");
+  command(2, "LOGIN carol password123", "200");
   command(0, "ADD", "400");
   command(0, "ADD alice", "400");
   command(0, "ADD nobody", "404");
-  command(0, "ADD bobby", "100 INVITED");
+  command(0, "ADD bobby", "200 INVITED");
   command(0, "ADD bobby", "409");
   command(1, "REQUESTS", "ITEM REQUEST alice");
   command(1, "REQUESTS extra", "400");
   command(2, "ACCEPT alice", "404");
-  command(1, "REJECT alice", "100");
-  command(0, "ADD bobby", "100");
-  command(1, "ACCEPT alice", "100");
+  command(1, "REJECT alice", "200");
+  command(0, "ADD bobby", "200");
+  command(1, "ACCEPT alice", "200");
   command(0, "ADD bobby", "409");
   command(0, "FRIENDS", "ITEM FRIEND bobby ONLINE");
   command(0, "MSG bobby", "400");
   command(0, "MSG nobody hello", "404");
   command(0, "MSG carol hello", "403");
-  command(0, "MSG bobby hello", "100 SENT");
+  command(0, "MSG bobby hello", "200 SENT");
   command(0, "ENDCHAT bobby extra", "400");
-  command(0, "ENDCHAT bobby", "100 CHAT ENDED");
+  command(0, "ENDCHAT bobby", "200 CHAT ENDED");
   command(0, "GCREATE Bad!", "400");
-  command(0, "GCREATE room", "100 GROUP CREATED");
+  command(0, "GCREATE room", "200 GROUP CREATED");
   command(0, "GCREATE room", "409");
   command(0, "GROUPS", "ITEM GROUP room OWNER");
   command(0, "GROUPS extra", "400");
@@ -299,29 +299,30 @@ int main(void) {
   command(0, "GINVITE room", "400");
   command(0, "GINVITE room nobody", "404");
   command(0, "GINVITE room alice", "409");
-  command(0, "GINVITE room bobby", "100");
+  command(0, "GINVITE room carol", "403 FRIEND REQUIRED");
+  command(0, "GINVITE room bobby", "200");
   command(0, "GINVITE room bobby", "409");
   command(1, "GROUPS", "ITEM GROUP_INVITE room alice");
-  command(1, "GREJECT room", "100");
-  command(0, "GINVITE room bobby", "100");
-  command(1, "GJOIN room", "100");
+  command(1, "GREJECT room", "200");
+  command(0, "GINVITE room bobby", "200");
+  command(1, "GJOIN room", "200");
   command(0, "GMEMBERS room", "ITEM MEMBER bobby MEMBER ONLINE");
   command(0, "GMSG", "400 SYNTAX");
   command(0, "GMSG missing hello", "404 NO GROUP");
   command(0, "GMSG room", "400 MESSAGE LENGTH");
   command(2, "GMSG room hello", "403 GROUP MEMBER REQUIRED");
-  command(0, "GMSG room hello", "100 GROUP SENT 1");
+  command(0, "GMSG room hello", "200 GROUP SENT 1");
   command(1, "GKICK room alice", "403");
   command(0, "GKICK room alice", "403");
   command(0, "GKICK room carol", "404");
-  command(0, "GKICK room bobby", "100 GROUP KICKED");
+  command(0, "GKICK room bobby", "200 GROUP KICKED");
   command(1, "GMEMBERS room", "403");
   command(1, "GLEAVE room", "403 GROUP MEMBER REQUIRED");
-  command(0, "GINVITE room bobby", "100 GROUP INVITED");
-  command(1, "GJOIN room", "100 GROUP JOINED");
-  command(0, "GLEAVE room", "100 GROUP LEFT");
+  command(0, "GINVITE room bobby", "200 GROUP INVITED");
+  command(1, "GJOIN room", "200 GROUP JOINED");
+  command(0, "GLEAVE room", "200 GROUP LEFT");
   command(1, "GROUPS", "ITEM GROUP room OWNER 1");
-  command(1, "GLEAVE room", "100 GROUP LEFT");
+  command(1, "GLEAVE room", "200 GROUP LEFT");
   command(0, "GMEMBERS room", "404 NO GROUP");
   check_offline_commands();
   command(0, "UNFRIEND bobby", "404");
@@ -331,7 +332,7 @@ int main(void) {
   command(0, "REGISTER test \t", "400 CONTROL CHARACTER");
   for (int i = 0; i < 5; ++i) command(1, "LOGIN bobby wrongpass", "403");
   assert(clients[1].read_closed);
-  command(0, "QUIT", "100 BYE");
+  command(0, "QUIT", "200 BYE");
   assert(clients[0].read_closed);
   for (int i = 0; i < 3; ++i) {
     close_client(&clients[i]);

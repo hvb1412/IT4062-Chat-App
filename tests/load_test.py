@@ -64,8 +64,8 @@ class RunningServer:
             if self.process.poll() is not None:raise RuntimeError('Server thoát lúc khởi động')
             try:
                 peer=await self.connect()
-                assert await command(peer,'PING')=='100 PONG'
-                assert await command(peer,'QUIT')=='100 BYE'
+                assert await command(peer,'PING')=='200 PONG'
+                assert await command(peer,'QUIT')=='200 BYE'
                 await close(peer)
                 return self
             except OSError:await asyncio.sleep(.02)
@@ -90,7 +90,7 @@ async def ping_phase(server,count,requests):
             start=time.perf_counter()
             try:
                 response=await command(peer,'PING')
-                if response!='100 PONG':raise RuntimeError(response)
+                if response!='200 PONG':raise RuntimeError(response)
                 latencies.append((time.perf_counter()-start)*1000)
             except (OSError,ValueError,RuntimeError,asyncio.TimeoutError,asyncio.IncompleteReadError):errors+=1
     start=time.perf_counter()
@@ -103,11 +103,11 @@ async def chat_phase(server,pairs,requests):
     peers=[await server.connect() for _ in range(pairs*2)]
     # Khởi tạo tài khoản ngoài cửa sổ đo thông lượng tin nhắn.
     for i,peer in enumerate(peers):
-        assert (await command(peer,f'REGISTER load{i:03d} password123')).startswith('100 ')
-        assert (await command(peer,f'LOGIN load{i:03d} password123')).startswith('100 ')
+        assert (await command(peer,f'REGISTER load{i:03d} password123')).startswith('200 ')
+        assert (await command(peer,f'LOGIN load{i:03d} password123')).startswith('200 ')
     for i in range(pairs):
-        assert (await command(peers[2*i],f'ADD load{2*i+1:03d}')).startswith('100 ')
-        assert (await command(peers[2*i+1],f'ACCEPT load{2*i:03d}')).startswith('100 ')
+        assert (await command(peers[2*i],f'ADD load{2*i+1:03d}')).startswith('200 ')
+        assert (await command(peers[2*i+1],f'ACCEPT load{2*i:03d}')).startswith('200 ')
     errors=0;latencies=[];attempted=0
     deadline=time.perf_counter()+args.duration
     async def worker(i):
@@ -119,7 +119,7 @@ async def chat_phase(server,pairs,requests):
             body=f'pair-{i}-message-{sequence}'
             start=time.perf_counter()
             try:
-                assert await command(sender,f'MSG load{2*i+1:03d} {body}')=='100 SENT'
+                assert await command(sender,f'MSG load{2*i+1:03d} {body}')=='200 SENT'
                 while True:
                     event=await line(receiver[0])
                     if event.startswith('EVENT DM '):break
@@ -137,7 +137,7 @@ async def capacity_phase(server):
     try:
         # PING xác nhận từng kết nối thực sự được server nhận, không chỉ hoàn tất TCP handshake.
         for _ in range(64):
-            peer=await server.connect();assert await command(peer,'PING')=='100 PONG';peers.append(peer)
+            peer=await server.connect();assert await command(peer,'PING')=='200 PONG';peers.append(peer)
         extra=await server.connect()
         rejected=False
         try:
@@ -145,7 +145,7 @@ async def capacity_phase(server):
             rejected=await asyncio.wait_for(extra[0].read(1),3)==b''
         except (ConnectionResetError,BrokenPipeError):rejected=True
         finally:await close(extra)
-        healthy=all(result=='100 PONG' for result in await asyncio.gather(*(command(p,'PING') for p in peers)))
+        healthy=all(result=='200 PONG' for result in await asyncio.gather(*(command(p,'PING') for p in peers)))
         return {'name':'CAPACITY/64+1','held_clients':64,'extra_connection_rejected':rejected,
                 'existing_clients_healthy':healthy,'passed':rejected and healthy}
     finally:await asyncio.gather(*(close(peer) for peer in peers))

@@ -67,7 +67,7 @@ ssize_t __wrap_recv(int fd,void *buffer,size_t size,int flags)
     if (!loop_case) return __real_recv(fd,buffer,size,flags);
     if (loop_case>=9) {
         if ((loop_case==9 && loop_round==3) || (loop_case==10 && loop_round==4)) {
-            memcpy(buffer,"100 PONG\r\n",10);return 10;
+            memcpy(buffer,"200 PONG\r\n",10);return 10;
         }
         return 0;
     }
@@ -201,15 +201,15 @@ static void inherited_client_checks(void)
         "EVENT PMSG bobby hi", "EVENT LEFT bobby", "EVENT OTHER example"};
     for (size_t i = 0; i < sizeof(events) / sizeof(events[0]); ++i)
         assert(print_line(events[i], &state) == 0);
-    assert(refresh_users_after_join("100 JOINED", &state) == 0);
+    assert(refresh_users_after_join("200 JOINED", &state) == 0);
     state.output.used = OUT_CAPACITY;
-    assert(refresh_users_after_join("100 JOINED", &state) < 0);
-    state.logged_in = 1;
-    assert(refresh_account_lists("EVENT ONLINE bobby", &state) < 0);
+    assert(refresh_users_after_join("200 JOINED", &state) < 0);
     assert(request_disconnect(&state) < 0);
     state.output.used = 0;
-    assert(refresh_account_lists("EVENT FRIEND_ACCEPTED bobby", &state) == 0);
-    assert(state.output.used && strstr(state.output.data, "FRIENDS\r\nREQUESTS\r\n"));
+    /* Sự kiện bạn bè chỉ hiển thị, client không tự gửi FRIENDS hay REQUESTS. */
+    assert(print_line("EVENT FRIEND_REQUEST alice", &state) == 0 && !state.output.used);
+    assert(print_line("200 LOGGED IN bobby", &state) == 0);
+    assert(state.output.used == 10 && !memcmp(state.output.data, "REQUESTS\r\n", 10));
     stopping = 1;
     state.input_done = 0;
     assert(process_stop_request(&state) == 0 && state.input_done);
@@ -224,8 +224,64 @@ static void inherited_client_checks(void)
     show_client_usage("client");
 }
 
+/* Dấu nhắc chỉ in khi bật, không in trùng, và bị xóa trước dòng từ server. */
+static void prompt_checks(void)
+{
+    struct client_state state = {0};
+    prompt_enabled = 0; show_prompt(); assert(!prompt_visible);
+    prompt_enabled = 1; show_prompt(); assert(prompt_visible);
+    show_prompt(); assert(prompt_visible);
+    clear_prompt(); assert(!prompt_visible);
+    clear_prompt(); assert(!prompt_visible);
+    show_prompt(); assert(print_line("200 PONG", &state) == 0 && !prompt_visible);
+    prompt_enabled = 0;
+}
+
+/* Dòng "200 END" được ghép với lệnh danh sách theo đúng thứ tự gửi, kể cả khi có lệnh lỗi xen giữa. */
+static void reply_label_checks(void)
+{
+    struct client_state state = {0};
+    size_t items = 99;
+    assert(finish_reply("200 END", &state, &items) == NULL && items == 0);
+    assert(send_command(&state, "LOGIN alice password123") == 0);
+    assert(send_command(&state, "FRIENDS") == 0 && send_command(&state, "REQUESTS") == 0);
+    assert(send_command(&state, "GROUPS") == 0 && send_command(&state, "GMEMBERS room") == 0);
+    assert(send_command(&state, "WHO") == 0);
+    assert(finish_reply("200 LOGGED IN alice", &state, &items) == NULL);
+    assert(finish_reply("ITEM FRIEND bobby ONLINE", &state, &items) == NULL);
+    assert(!strcmp(finish_reply("200 END", &state, &items), "Danh sach ban be") && items == 1);
+    assert(!strcmp(finish_reply("200 END", &state, &items), "Loi moi ket ban") && items == 0);
+    assert(print_line("200 END", &state) == 0);
+    assert(finish_reply("403 GROUP MEMBER REQUIRED", &state, &items) == NULL);
+    assert(!strcmp(finish_reply("200 END", &state, &items), "Nickname dang online"));
+    assert(state.sent_count == 0);
+    for (int i = 0; i < SENT_MAX; ++i)
+        assert(send_command(&state, "PING") == 0);
+    assert(send_command(&state, "FRIENDS") == 0 && state.sent_overflow);
+    for (int i = 0; i < SENT_MAX; ++i)
+        assert(finish_reply("200 END", &state, &items) == NULL);
+    state.output.used = OUT_CAPACITY;
+    assert(send_command(&state, "PING") < 0);
+
+    /* Sau đăng nhập chỉ hỏi lời mời: từng lời mời in như thông báo, dòng 200 END bị ẩn. */
+    memset(&state, 0, sizeof(state));
+    assert(send_command(&state, "LOGIN bobby password123") == 0);
+    assert(print_line("200 LOGGED IN bobby", &state) == 0 && state.sent_count == 1);
+    assert(state.sent[state.sent_head] == REPLY_LOGIN_REQUESTS);
+    assert(print_line("ITEM REQUEST alice", &state) == 0 && state.sent_count == 1);
+    assert(print_line("200 END", &state) == 0 && state.sent_count == 0);
+    assert(send_command(&state, "LOGIN bobby password123") == 0);
+    assert(print_line("200 LOGGED IN bobby", &state) == 0);
+    assert(print_line("401 LOGIN REQUIRED", &state) == 0 && state.sent_count == 0);
+    state.input_done = 1;
+    state.output.used = 0;
+    assert(print_line("200 LOGGED IN bobby", &state) == 0 && !state.output.used);
+}
+
 int main(void)
 {
+    prompt_checks();
+    reply_label_checks();
     offline_client_checks();
     group_client_checks();
     inherited_client_checks();
@@ -237,11 +293,11 @@ int main(void)
     strcpy(line, "/login alice password123"); assert(submit_input(line, &state) == 0);
     assert(!memcmp(state.output.data, "LOGIN alice password123\r\n", state.output.used));
     state.output.used = 0;
-    assert(print_line("100 LOGGED IN alice", &state) == 0 && !strcmp(state.username, "alice"));
+    assert(print_line("200 LOGGED IN alice", &state) == 0 && !strcmp(state.username, "alice"));
     assert(print_line("EVENT DM bobby hello", &state) == 0);
-    assert(print_line("100 LOGGED OUT", &state) == 0 && !state.username[0]);
+    assert(print_line("200 LOGGED OUT", &state) == 0 && !state.username[0]);
     state.output.used = OUT_CAPACITY;
-    assert(print_line("100 LOGGED IN alice", &state) < 0);
+    assert(print_line("200 LOGGED IN alice", &state) < 0); /* Không còn chỗ gửi REQUESTS sau đăng nhập. */
     strcpy(line, "/ping"); assert(submit_input(line, &state) < 0);
     memset(&state, 0, sizeof(state));
     memset(line, 'x', LINE_MAX_BYTES + 1); line[LINE_MAX_BYTES + 1] = 0;
